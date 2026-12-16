@@ -773,14 +773,12 @@ tasks.matching { it.name == "packageReleaseDistributionForCurrentOS" }.configure
 // below for how the dylibs are fetched and patched.
 
 abstract class FetchWindowsLibmpvTask : DefaultTask() {
-    @get:Input
-    abstract val archiveUrl: Property<String>
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val archiveFile: RegularFileProperty
 
     @get:Input
     abstract val extractorUrl: Property<String>
-
-    @get:OutputFile
-    abstract val archiveFile: RegularFileProperty
 
     @get:OutputFile
     abstract val extractorFile: RegularFileProperty
@@ -790,7 +788,6 @@ abstract class FetchWindowsLibmpvTask : DefaultTask() {
 
     @TaskAction
     fun fetch() {
-        downloadIfMissing(archiveFile.get().asFile, archiveUrl.get(), minSize = 1_000_000L, label = "libmpv archive")
         downloadIfMissing(extractorFile.get().asFile, extractorUrl.get(), minSize = 100_000L, label = "7zr extractor")
 
         val dll = dllFile.get().asFile
@@ -828,16 +825,13 @@ abstract class FetchWindowsLibmpvTask : DefaultTask() {
     }
 }
 
-val libmpvArchiveUrl =
-    "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20260527/mpv-dev-x86_64-20260527-git-427e4bf.7z"
 val sevenZrExtractorUrl = "https://www.7-zip.org/a/7zr.exe"
 val libmpvResourceRoot = layout.buildDirectory.dir("generated/libmpv")
 
 val fetchWindowsLibmpv = tasks.register<FetchWindowsLibmpvTask>("fetchWindowsLibmpv") {
     onlyIf { org.gradle.internal.os.OperatingSystem.current().isWindows }
-    archiveUrl.set(libmpvArchiveUrl)
+    archiveFile.set(layout.projectDirectory.file("desktop-libs/mpv-dev-x86_64-20260527-git-427e4bf.7z"))
     extractorUrl.set(sevenZrExtractorUrl)
-    archiveFile.set(layout.buildDirectory.file("libmpv-cache/libmpv.7z"))
     extractorFile.set(layout.buildDirectory.file("libmpv-cache/7zr.exe"))
     dllFile.set(libmpvResourceRoot.map { it.file("win32-x86-64/libmpv-2.dll") })
 }
