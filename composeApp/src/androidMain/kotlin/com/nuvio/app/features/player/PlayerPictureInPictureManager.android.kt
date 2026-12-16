@@ -23,8 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
 
-internal interface PlayerPipPlaybackActions {
-    fun togglePlayback()
+internal interface PlayerPipSeekActions {
     fun skipBack()
     fun skipForward()
 }
@@ -43,7 +42,7 @@ internal object PlayerPictureInPictureManager {
     val isInPictureInPictureMode: StateFlow<Boolean> = pipState
     private var pendingPictureInPictureExitCheck: Runnable? = null
     private var pausePlaybackCallback: (() -> Unit)? = null
-    private var playbackActions: PlayerPipPlaybackActions? = null
+    private var seekActions: PlayerPipSeekActions? = null
     private var togglePlaybackCallback: (() -> Unit)? = null
 
     fun updateSession(
@@ -74,35 +73,24 @@ internal object PlayerPictureInPictureManager {
         }
     }
 
-    fun registerPlaybackActions(actions: PlayerPipPlaybackActions?) {
-        playbackActions = actions
+    fun registerSeekActions(actions: PlayerPipSeekActions?) {
+        seekActions = actions
     }
 
-    /**
-     * Fallback play/pause hook for engines that do not publish full [PlayerPipPlaybackActions]
-     * (the libmpv surface). The skip actions are no-ops for those engines.
-     */
     fun registerTogglePlaybackCallback(callback: (() -> Unit)?) {
         togglePlaybackCallback = callback
     }
 
     fun dispatchSkipBack() {
-        mainHandler.post { playbackActions?.skipBack() }
+        mainHandler.post { seekActions?.skipBack() }
     }
 
     fun dispatchTogglePlayback() {
-        mainHandler.post {
-            val actions = playbackActions
-            if (actions != null) {
-                actions.togglePlayback()
-            } else {
-                togglePlaybackCallback?.invoke()
-            }
-        }
+        mainHandler.post { togglePlaybackCallback?.invoke() }
     }
 
     fun dispatchSkipForward() {
-        mainHandler.post { playbackActions?.skipForward() }
+        mainHandler.post { seekActions?.skipForward() }
     }
 
     fun isSupported(activity: Activity): Boolean {

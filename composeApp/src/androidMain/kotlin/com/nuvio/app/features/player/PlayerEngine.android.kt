@@ -769,11 +769,7 @@ private fun ExoPlayerSurface(
                 exoPlayer.play()
             }
         }
-        PlayerPictureInPictureManager.registerPlaybackActions(object : PlayerPipPlaybackActions {
-            override fun togglePlayback() {
-                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-            }
-
+        PlayerPictureInPictureManager.registerSeekActions(object : PlayerPipSeekActions {
             override fun skipBack() {
                 exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
             }
@@ -1077,7 +1073,7 @@ private fun ExoPlayerSurface(
         }
         exoPlayer.addAnalyticsListener(usenetStartupListener)
         onDispose {
-            PlayerPictureInPictureManager.registerPlaybackActions(null)
+            PlayerPictureInPictureManager.registerSeekActions(null)
             PlayerPictureInPictureManager.registerPausePlaybackCallback(null)
             PlayerPictureInPictureManager.registerTogglePlaybackCallback(null)
             exoPlayer.removeListener(listener)
@@ -1805,7 +1801,13 @@ private fun LibmpvPlayerSurface(
                 }
             }
         }
+        PlayerPictureInPictureManager.registerSeekActions(object : PlayerPipSeekActions {
+            override fun skipBack() = view.seekByMs(-10_000L)
+
+            override fun skipForward() = view.seekByMs(10_000L)
+        })
         onDispose {
+            PlayerPictureInPictureManager.registerSeekActions(null)
             PlayerPictureInPictureManager.registerPausePlaybackCallback(null)
             PlayerPictureInPictureManager.registerTogglePlaybackCallback(null)
             view.keepScreenOn = false
