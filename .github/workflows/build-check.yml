@@ -48,8 +48,20 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      - name: Cap Gradle heap for Android build (16 GB runner)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gradle"
+          cat >> "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8 -XX:MaxMetaspaceSize=1g
+          kotlin.daemon.jvmargs=-Xmx4g
+          EOF
+
       - name: Assemble Android (full, debug)
         run: ./gradlew :androidApp:assembleFullDebug -Pnuvio.android.distribution=full --stacktrace
+
+      - name: Stop Gradle daemons between distributions
+        run: ./gradlew --stop
 
       - name: Assemble Android (playstore, debug)
         run: ./gradlew :androidApp:assemblePlaystoreDebug -Pnuvio.android.distribution=playstore --stacktrace
