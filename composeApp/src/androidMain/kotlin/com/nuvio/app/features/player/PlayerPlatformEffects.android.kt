@@ -52,9 +52,16 @@ actual fun FullscreenPlayerDialog(onDismiss: () -> Unit, content: @Composable ()
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        BlackOutContentBehindDialog()
         HidePlayerSystemBars()
         content()
     }
+}
+
+@Composable
+private fun BlackOutContentBehindDialog() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    SideEffect { window.setDimAmount(1f) }
 }
 
 @Composable
