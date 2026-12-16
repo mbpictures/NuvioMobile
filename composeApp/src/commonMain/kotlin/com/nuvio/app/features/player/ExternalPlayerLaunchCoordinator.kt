@@ -1,7 +1,9 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.features.downloads.DownloadSubtitles
 import com.nuvio.app.features.player.skip.SkipInterval
 import com.nuvio.app.features.player.skip.SkipIntroRepository
+import com.nuvio.app.features.player.skip.creditsStartSeconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,31 +28,45 @@ private val skipResolveScope = CoroutineScope(SupervisorJob() + Dispatchers.Defa
 /**
  * Orchestrates the full external player launch flow:
  * fetches subtitles if forwarding is enabled, downloads them to local cache,
- * resolves intro/outro skip segments if enabled, then returns an enriched
+ * resolves episode or movie skip segments if enabled, then returns an enriched
  * request for the caller to dispatch.
  */
 suspend fun prepareExternalPlayerLaunch(
     request: ExternalPlayerPlaybackRequest,
     type: String,
     videoId: String,
+    contentId: String? = null,
     forwardSubtitles: Boolean,
     sendSkipSegments: Boolean,
     preferredLanguage: String,
     secondaryLanguage: String?,
+    subtitleExtras: SubtitleRequestExtras? = null,
     onOverlayMessage: (String?) -> Unit,
 ): ExternalPlayerPlaybackRequest = coroutineScope {
-    var result = request
+    var result = request.copy(skipSegmentsJson = null, contentEndSeconds = null)
 
     val subtitlesDeferred = if (forwardSubtitles && !preferredLanguage.equals(SubtitleLanguageOption.NONE, ignoreCase = true)) {
         async {
             onOverlayMessage(getString(Res.string.player_external_loading_subtitles))
 
-            val subtitles = SubtitleForwarder.fetchForExternalPlayer(
-                type = type,
-                videoId = videoId,
-                preferredLanguage = preferredLanguage,
-                secondaryLanguage = secondaryLanguage,
-            )
+            val downloadedSubtitles = DownloadSubtitles.localSubtitles(request.sourceUrl)
+            val subtitles = if (downloadedSubtitles.isNotEmpty()) {
+                downloadedSubtitles
+                    .filter {
+                        languageMatchesPreference(it.language, preferredLanguage) ||
+                            (secondaryLanguage != null && languageMatchesPreference(it.language, secondaryLanguage))
+                    }
+                    .map { SubtitleInput(it.url, it.name ?: it.language, it.language) }
+                    .ifEmpty { null }
+            } else {
+                SubtitleForwarder.fetchForExternalPlayer(
+                    type = type,
+                    videoId = videoId,
+                    preferredLanguage = preferredLanguage,
+                    secondaryLanguage = secondaryLanguage,
+                    extras = subtitleExtras,
+                )
+            }
 
             if (subtitles != null) {
                 onOverlayMessage(getString(Res.string.player_external_downloading_subtitles))
@@ -66,7 +82,7 @@ suspend fun prepareExternalPlayerLaunch(
     }
 
     val skipSegmentsDeferred = if (sendSkipSegments) {
-        async { resolveSkipSegmentsJson(videoId, request.season, request.episode) }
+        async { resolveSkipIntervals(type, videoId, request.season, request.episode, contentId) }
     } else {
         null
     }
@@ -74,34 +90,51 @@ suspend fun prepareExternalPlayerLaunch(
     subtitlesDeferred?.await()?.let { subtitles ->
         result = result.copy(subtitles = subtitles)
     }
-    skipSegmentsDeferred?.await()?.let { skipSegmentsJson ->
-        result = result.copy(skipSegmentsJson = skipSegmentsJson)
+    // The credits start travels with the launch, so the result of the external player is judged
+    // against where the content really ends, the same way the internal player judges its own stop.
+    skipSegmentsDeferred?.await()?.takeIf { it.isNotEmpty() }?.let { intervals ->
+        result = result.copy(
+            skipSegmentsJson = intervals.toSkipSegmentsJson(),
+            contentEndSeconds = intervals.creditsStartSeconds(),
+        )
     }
 
     return@coroutineScope result
 }
 
 /**
- * Resolves intro/outro skip segments for the given content and serializes them to the
- * JSON contract understood by supporting external players: a JSON array of objects with
+ * Resolves episode or movie skip segments for the given content. The caller serializes them to
+ * the JSON contract understood by supporting external players: a JSON array of objects with
  * `type` (String), `start` (seconds) and `end` (seconds). Returns null if nothing resolved.
  *
  * Bounded by a timeout so a slow provider never delays the player launch. Resolution is
  * intentionally independent of the in-app skip-intro toggle (requireSkipIntroEnabled = false):
  * this is its own opt-in setting.
  */
-private suspend fun resolveSkipSegmentsJson(videoId: String, season: Int?, episode: Int?): String? {
-    val ep = episode ?: return null
+private suspend fun resolveSkipIntervals(
+    type: String,
+    videoId: String,
+    season: Int?,
+    episode: Int?,
+    contentId: String?,
+): List<SkipInterval>? {
+    val imdbFromContent = contentId?.takeIf { it.startsWith("tt") }
     val intervals = skipResolveScope.async {
         withTimeoutOrNull(SkipSegmentResolveTimeoutMs) {
+            if (type.equals("movie", ignoreCase = true)) {
+                return@withTimeoutOrNull SkipIntroRepository.getMovieSkipIntervals(
+                    contentId, videoId, requireSkipIntroEnabled = false,
+                )
+            }
+            val ep = episode ?: return@withTimeoutOrNull null
             when {
                 videoId.startsWith("mal:") -> {
                     val malId = videoId.removePrefix("mal:").substringBefore(':')
-                    SkipIntroRepository.getSkipIntervalsForMal(malId, ep, requireSkipIntroEnabled = false)
+                    SkipIntroRepository.getSkipIntervalsForMal(malId, ep, requireSkipIntroEnabled = false, imdbId = imdbFromContent, imdbSeason = season, imdbEpisode = episode)
                 }
                 videoId.startsWith("kitsu:") -> {
                     val kitsuId = videoId.removePrefix("kitsu:").substringBefore(':')
-                    SkipIntroRepository.getSkipIntervalsForKitsu(kitsuId, ep, requireSkipIntroEnabled = false)
+                    SkipIntroRepository.getSkipIntervalsForKitsu(kitsuId, ep, requireSkipIntroEnabled = false, imdbId = imdbFromContent, imdbSeason = season, imdbEpisode = episode)
                 }
                 else -> {
                     val imdbId = videoId.substringBefore(':').takeIf { it.startsWith("tt") } ?: return@withTimeoutOrNull null
@@ -112,15 +145,14 @@ private suspend fun resolveSkipSegmentsJson(videoId: String, season: Int?, episo
         }
     }.await()
 
-    if (intervals.isNullOrEmpty()) return null
-    return intervals.toSkipSegmentsJson()
+    return intervals?.takeIf { it.isNotEmpty() }
 }
 
-private fun List<SkipInterval>.toSkipSegmentsJson(): String =
+internal fun List<SkipInterval>.toSkipSegmentsJson(): String =
     buildJsonArray {
         forEach { interval ->
             addJsonObject {
-                put("type", interval.type)
+                put("type", if (interval.type == "movie-credits") "end-credits" else interval.type)
                 put("start", interval.startTime)
                 put("end", interval.endTime)
             }

@@ -56,8 +56,8 @@ jobs:
 
   ios:
     name: iOS (compile)
-    runs-on: macos-15
-    timeout-minutes: 60
+    runs-on: xcode-27
+    timeout-minutes: 180
     env:
       NUVIO_IOS_DISTRIBUTION: full
     steps:
@@ -88,10 +88,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Select latest stable Xcode
+      - name: Select Xcode 27.1
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.1'
 
       - name: Fetch Nuvio Engine Apple XCFramework
         uses: ./.github/actions/fetch-nuvio-engine-apple

@@ -29,6 +29,7 @@ internal actual object DebridSettingsStorage {
     private const val streamPreferencesKey = "debrid_stream_preferences"
     private const val streamNameTemplateKey = "debrid_stream_name_template"
     private const val streamDescriptionTemplateKey = "debrid_stream_description_template"
+    private const val formatServerResultsKey = "debrid_format_server_results"
     private const val pendingDeviceAuthorizationPrefix = "debrid_pending_device_authorization_"
 
     private fun syncKeys(): List<String> =
@@ -46,6 +47,7 @@ internal actual object DebridSettingsStorage {
             streamPreferencesKey,
             streamNameTemplateKey,
             streamDescriptionTemplateKey,
+            formatServerResultsKey,
         ) + DebridProviders.all().map { providerApiKeyKey(it.id) }
 
     actual fun loadEnabled(): Boolean? = loadBoolean(enabledKey)
@@ -156,6 +158,12 @@ internal actual object DebridSettingsStorage {
         saveString(streamDescriptionTemplateKey, template)
     }
 
+    actual fun loadFormatServerResults(): Boolean? = loadBoolean(formatServerResultsKey)
+
+    actual fun saveFormatServerResults(enabled: Boolean) {
+        saveBoolean(formatServerResultsKey, enabled)
+    }
+
     actual fun exportToSyncPayload(): JsonObject = buildJsonObject {
         loadEnabled()?.let { put(enabledKey, encodeSyncBoolean(it)) }
         loadCloudLibraryEnabled()?.let { put(cloudLibraryEnabledKey, encodeSyncBoolean(it)) }
@@ -175,6 +183,7 @@ internal actual object DebridSettingsStorage {
         loadStreamPreferences()?.let { put(streamPreferencesKey, encodeSyncString(it)) }
         loadStreamNameTemplate()?.let { put(streamNameTemplateKey, encodeSyncString(it)) }
         loadStreamDescriptionTemplate()?.let { put(streamDescriptionTemplateKey, encodeSyncString(it)) }
+        loadFormatServerResults()?.let { put(formatServerResultsKey, encodeSyncBoolean(it)) }
     }
 
     actual fun replaceFromSyncPayload(payload: JsonObject) {
@@ -198,6 +207,7 @@ internal actual object DebridSettingsStorage {
         payload.decodeSyncString(streamPreferencesKey)?.let(::saveStreamPreferences)
         payload.decodeSyncString(streamNameTemplateKey)?.let(::saveStreamNameTemplate)
         payload.decodeSyncString(streamDescriptionTemplateKey)?.let(::saveStreamDescriptionTemplate)
+        payload.decodeSyncBoolean(formatServerResultsKey)?.let(::saveFormatServerResults)
     }
 
     private fun scopedKey(key: String): String = ProfileScopedKey.of(key)

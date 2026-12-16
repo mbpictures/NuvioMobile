@@ -23,12 +23,15 @@ internal actual object PlatformLocalAccountDataCleaner {
         "watch_progress_payload_",
     )
     private val profileScopedBaseKeys = listOf(
+        "episode_shuffle",
         "catalog_settings_payload",
         "discover_catalog_key",
         "continue_watching_preferences_payload",
         "poster_card_style_payload",
         "episode_release_notifications_payload",
         "episode_release_notification_scheduled_ids",
+        "calendar_payload",
+        "calendar_view_mode",
         "selected_theme",
         "amoled_enabled",
         "show_loading_overlay",

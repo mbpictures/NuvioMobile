@@ -4,6 +4,7 @@ import android.content.Context
 
 internal actual object PlatformLocalAccountDataCleaner {
     private val preferenceNames = listOf(
+        "episode_shuffle",
         "nuvio_addons",
         "nuvio_library",
         "nuvio_library_display_settings",
@@ -17,6 +18,8 @@ internal actual object PlatformLocalAccountDataCleaner {
         "nuvio_poster_card_style",
         "nuvio_debrid_settings",
         "nuvio_mdblist_settings",
+        "nuvio_mdblist_auth",
+        "nuvio_mdblist_sync",
         "nuvio_auth",
         "nuvio_trakt_auth",
         "nuvio_simkl_auth",
@@ -30,6 +33,7 @@ internal actual object PlatformLocalAccountDataCleaner {
         "nuvio_cw_enrichment",
         "nuvio_episode_release_notifications",
         "nuvio_episode_release_notifications_platform",
+        "nuvio_calendar",
         "nuvio_watch_progress",
         "nuvio_discover_selection",
         "nuvio_collection_mobile_settings",

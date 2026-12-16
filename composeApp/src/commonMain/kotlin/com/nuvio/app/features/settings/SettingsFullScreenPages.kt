@@ -11,15 +11,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.features.addons.AddonRepository
+import com.nuvio.app.features.addons.rememberAddonListRows
 import com.nuvio.app.features.addons.enabledAddons
+import com.nuvio.app.features.addons.firstEnabledManifestError
+import com.nuvio.app.features.addons.hasPendingEnabledManifests
+import com.nuvio.app.features.addons.isWaitingForFirstEnabledManifest
 import com.nuvio.app.features.collection.CollectionRepository
 import com.nuvio.app.features.details.MetaScreenSettingsRepository
 import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
+import com.nuvio.app.features.home.buildAddonCatalogRefreshSignature
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_settings_page_account
 import nuvio.composeapp.generated.resources.compose_settings_page_addons
+import nuvio.composeapp.generated.resources.compose_settings_page_catalogs
 import nuvio.composeapp.generated.resources.compose_settings_page_continue_watching
 import nuvio.composeapp.generated.resources.compose_settings_page_homescreen
 import nuvio.composeapp.generated.resources.compose_settings_page_meta_screen
@@ -30,42 +36,8 @@ import org.jetbrains.compose.resources.stringResource
 fun HomescreenSettingsScreen(
     onBack: () -> Unit,
 ) {
-    val addonsUiState by AddonRepository.uiState.collectAsStateWithLifecycle()
-    val homescreenCatalogRefreshKey = remember(addonsUiState.addons) {
-        val enabledAddons = addonsUiState.addons.enabledAddons()
-        val allManifestsSettled = enabledAddons.isNotEmpty() &&
-            enabledAddons.none { it.isRefreshing }
-        if (!allManifestsSettled) return@remember emptyList<String>()
-        enabledAddons.mapNotNull { addon ->
-            val manifest = addon.manifest ?: return@mapNotNull null
-            buildString {
-                append(manifest.transportUrl)
-                append(':')
-                append(manifest.catalogs.joinToString(separator = ",") { catalog ->
-                    "${catalog.type}:${catalog.id}:${catalog.extra.count { it.isRequired }}"
-                })
-            }
-        }
-    }
-    val homescreenSettingsUiState by remember {
-        HomeCatalogSettingsRepository.snapshot()
-        HomeCatalogSettingsRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val collections by CollectionRepository.collections.collectAsStateWithLifecycle()
-
-    LaunchedEffect(Unit) {
-        AddonRepository.initialize()
-        CollectionRepository.initialize()
-    }
-
-    LaunchedEffect(homescreenCatalogRefreshKey) {
-        if (homescreenCatalogRefreshKey.isEmpty()) return@LaunchedEffect
-        HomeCatalogSettingsRepository.syncCatalogs(addonsUiState.addons.enabledAddons())
-    }
-
-    LaunchedEffect(collections) {
-        HomeCatalogSettingsRepository.syncCollections(collections)
-    }
+    SyncHomeCatalogSettings()
+    val homescreenSettingsUiState by HomeCatalogSettingsRepository.uiState.collectAsStateWithLifecycle()
 
     NuvioScreen(
         modifier = Modifier.fillMaxSize(),
@@ -83,6 +55,60 @@ fun HomescreenSettingsScreen(
             hideUnreleasedContent = homescreenSettingsUiState.hideUnreleasedContent,
             items = homescreenSettingsUiState.items,
         )
+    }
+}
+
+@Composable
+fun CatalogsSettingsScreen(
+    onBack: () -> Unit,
+) {
+    SyncHomeCatalogSettings()
+    val addonsUiState by AddonRepository.uiState.collectAsStateWithLifecycle()
+    val homescreenSettingsUiState by HomeCatalogSettingsRepository.uiState.collectAsStateWithLifecycle()
+
+    NuvioScreen(
+        modifier = Modifier.fillMaxSize(),
+        onReorder = ::moveSettingsListRow,
+    ) {
+        stickyHeader {
+            NuvioScreenHeader(
+                title = stringResource(Res.string.compose_settings_page_catalogs),
+                onBack = onBack,
+            )
+        }
+        catalogsSettingsContent(
+            isTablet = false,
+            followAddonsOrder = homescreenSettingsUiState.followAddonsOrder,
+            items = homescreenSettingsUiState.items,
+            isCatalogLoading = addonsUiState.addons.hasPendingEnabledManifests(),
+            catalogErrorMessage = addonsUiState.addons.firstEnabledManifestError(),
+        )
+    }
+}
+
+@Composable
+private fun SyncHomeCatalogSettings() {
+    val addonsUiState by AddonRepository.uiState.collectAsStateWithLifecycle()
+    val homescreenCatalogRefreshKey = remember(addonsUiState.addons) {
+        buildAddonCatalogRefreshSignature(addonsUiState.addons)
+    }
+    remember { HomeCatalogSettingsRepository.snapshot() }
+    val collections by CollectionRepository.collections.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        AddonRepository.initialize()
+        CollectionRepository.initialize()
+    }
+
+    LaunchedEffect(homescreenCatalogRefreshKey) {
+        val enabledAddons = addonsUiState.addons.enabledAddons()
+        if (!enabledAddons.isWaitingForFirstEnabledManifest()) {
+            HomeCatalogSettingsRepository.syncCatalogs(enabledAddons)
+        }
+    }
+
+    LaunchedEffect(collections) {
+        HomeCatalogSettingsRepository.syncCollections(collections)
     }
 }
 
@@ -136,9 +162,11 @@ fun ContinueWatchingSettingsScreen(
             upNextFromFurthestEpisode = continueWatchingPreferencesUiState.upNextFromFurthestEpisode,
             useEpisodeThumbnails = continueWatchingPreferencesUiState.useEpisodeThumbnails,
             showUnairedNextUp = continueWatchingPreferencesUiState.showUnairedNextUp,
+            showPremieresInCw = continueWatchingPreferencesUiState.showPremieresInCw,
             blurNextUp = continueWatchingPreferencesUiState.blurNextUp,
             showResumePromptOnLaunch = continueWatchingPreferencesUiState.showResumePromptOnLaunch,
             sortMode = continueWatchingPreferencesUiState.sortMode,
+            clickAction = continueWatchingPreferencesUiState.clickAction,
         )
     }
 }
@@ -147,12 +175,11 @@ fun ContinueWatchingSettingsScreen(
 fun AddonsSettingsScreen(
     onBack: () -> Unit,
 ) {
-    LaunchedEffect(Unit) {
-        AddonRepository.initialize()
-    }
+    val addonListRows = rememberAddonListRows()
 
     NuvioScreen(
         modifier = Modifier.fillMaxSize(),
+        onReorder = ::moveSettingsListRow,
     ) {
         stickyHeader {
             NuvioScreenHeader(
@@ -160,7 +187,7 @@ fun AddonsSettingsScreen(
                 onBack = onBack,
             )
         }
-        addonsSettingsContent()
+        addonsSettingsContent(addonListRows)
     }
 }
 

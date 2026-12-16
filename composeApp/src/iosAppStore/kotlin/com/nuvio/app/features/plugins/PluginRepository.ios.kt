@@ -14,6 +14,8 @@ actual object PluginRepository {
 
     actual fun initialize() = Unit
 
+    actual suspend fun preload(profileId: Int) = Unit
+
     actual fun onProfileChanged(profileId: Int) = Unit
 
     actual fun clearLocalState() = Unit
@@ -34,6 +36,8 @@ actual object PluginRepository {
     actual fun setPluginsEnabled(enabled: Boolean) = Unit
 
     actual fun setGroupStreamsByRepository(enabled: Boolean) = Unit
+
+    actual fun setLocalPluginSearchPaused(paused: Boolean) = Unit
 
     actual fun getEnabledScrapersForType(type: String): List<PluginScraper> = emptyList()
 

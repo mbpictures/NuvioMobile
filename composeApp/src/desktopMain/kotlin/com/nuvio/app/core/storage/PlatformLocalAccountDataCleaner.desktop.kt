@@ -29,6 +29,10 @@ internal actual object PlatformLocalAccountDataCleaner {
         "nuvio_downloads",
         "nuvio_tmdb_settings",
         "nuvio_season_view_mode",
+        "nuvio_mdblist_auth",
+        "nuvio_mdblist_sync",
+        "nuvio_calendar",
+        "episode_shuffle",
     )
 
     actual fun wipe() {

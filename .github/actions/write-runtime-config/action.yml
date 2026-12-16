@@ -1,6 +1,6 @@
 name: Write runtime config to local.properties
 description: >
-  Append runtime config keys (Supabase, Trakt, IntroDB, IMDB, Community URLs)
+  Append runtime config keys (Supabase, Trakt, TMDB, MDBList, IntroDB, IMDB, Community URLs)
   consumed by composeApp/build.gradle.kts to local.properties. Each input is
   optional — when omitted the corresponding generated config field is an empty
   string at runtime (matches the behavior of a local dev without a configured
@@ -25,6 +25,14 @@ inputs:
     default: ''
   trakt-redirect-uri:
     description: Trakt OAuth redirect URI (defaults to nuvio://auth/trakt)
+    required: false
+    default: ''
+  tmdb-api-key:
+    description: TMDB API key
+    required: false
+    default: ''
+  mdblist-client-id:
+    description: MDBList OAuth client id
     required: false
     default: ''
   introdb-api-url:
@@ -63,6 +71,8 @@ runs:
         TRAKT_CLIENT_ID: ${{ inputs.trakt-client-id }}
         TRAKT_CLIENT_SECRET: ${{ inputs.trakt-client-secret }}
         TRAKT_REDIRECT_URI: ${{ inputs.trakt-redirect-uri }}
+        TMDB_API_KEY: ${{ inputs.tmdb-api-key }}
+        MDBLIST_CLIENT_ID: ${{ inputs.mdblist-client-id }}
         INTRODB_API_URL: ${{ inputs.introdb-api-url }}
         IMDB_RATINGS_API_BASE_URL: ${{ inputs.imdb-ratings-api-base-url }}
         IMDB_TAPFRAME_API_BASE_URL: ${{ inputs.imdb-tapframe-api-base-url }}
@@ -80,6 +90,8 @@ runs:
           # Empty input falls back to the same default the build script uses
           # when the property is missing.
           printf 'TRAKT_REDIRECT_URI=%s\n' "${TRAKT_REDIRECT_URI:-nuvio://auth/trakt}"
+          printf 'TMDB_API_KEY=%s\n' "${TMDB_API_KEY}"
+          printf 'MDBLIST_CLIENT_ID=%s\n' "${MDBLIST_CLIENT_ID}"
           printf 'INTRODB_API_URL=%s\n' "${INTRODB_API_URL}"
           printf 'IMDB_RATINGS_API_BASE_URL=%s\n' "${IMDB_RATINGS_API_BASE_URL}"
           printf 'IMDB_TAPFRAME_API_BASE_URL=%s\n' "${IMDB_TAPFRAME_API_BASE_URL}"

@@ -10,6 +10,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,13 +22,30 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
-import com.nuvio.app.core.i18n.localizedByteUnit
+import coil3.compose.LocalPlatformContext
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.features.usenet.usenetBadgeText
 import kotlin.math.round
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.streams_size
+import nuvio.composeapp.generated.resources.unit_bytes_gb
+import nuvio.composeapp.generated.resources.unit_bytes_mb
 import org.jetbrains.compose.resources.stringResource
+
+private const val STREAM_SIZE_PLACEHOLDER = "\uE000"
+
+internal val LocalStreamSizeLabelFormat = staticCompositionLocalOf<(String) -> String> {
+    { sizeLabel -> "SIZE $sizeLabel" }
+}
+
+@Composable
+internal fun rememberStreamSizeLabelFormat(): (String) -> String {
+    val template = stringResource(Res.string.streams_size, STREAM_SIZE_PLACEHOLDER)
+    return remember(template) {
+        { sizeLabel -> template.replace(STREAM_SIZE_PLACEHOLDER, sizeLabel) }
+    }
+}
 
 internal object StreamBadgeChipDefaults {
     val shape = RoundedCornerShape(NuvioTokens.Radius.sm)
@@ -49,6 +68,14 @@ internal enum class StreamBadgeChipSize(
         imageHeight = 16.dp,
         minImageWidth = 34.dp,
         maxImageWidth = 92.dp,
+        horizontalPadding = 3.dp,
+        verticalPadding = 2.dp,
+    ),
+    PLAYER(
+        containerHeight = 17.dp,
+        imageHeight = 13.dp,
+        minImageWidth = 28.dp,
+        maxImageWidth = 78.dp,
         horizontalPadding = 3.dp,
         verticalPadding = 2.dp,
     ),
@@ -92,8 +119,10 @@ internal fun StreamBadgeChip(
             .padding(horizontal = size.horizontalPadding, vertical = size.verticalPadding),
         contentAlignment = Alignment.Center,
     ) {
+        val platformContext = LocalPlatformContext.current
         AsyncImage(
             model = imageURL,
+            imageLoader = BadgeImageLoader.get(platformContext),
             contentDescription = name,
             modifier = Modifier
                 .height(size.imageHeight)
@@ -105,15 +134,46 @@ internal fun StreamBadgeChip(
 }
 
 @Composable
-internal fun StreamBadgeImage(badge: StreamBadge) {
+internal fun StreamBadgeImage(
+    badge: StreamBadge,
+    size: StreamBadgeChipSize = StreamBadgeChipSize.STREAM,
+) {
     StreamBadgeChip(
         imageURL = badge.imageURL,
         name = badge.name,
         tagColor = badge.tagColor,
         tagStyle = badge.tagStyle,
         borderColor = badge.borderColor,
-        size = StreamBadgeChipSize.STREAM,
+        size = size,
     )
+}
+
+/** A badge a source draws as its name, in its colours, rather than as an image. */
+@Composable
+internal fun StreamLabelBadge(badge: StreamBadge) {
+    val background = badge.tagColor.toBadgeColorArgbOrNull()?.let { Color(it) } ?: MaterialTheme.nuvio.colors.surfacePopover
+    val textColor = badge.textColor.toBadgeColorArgbOrNull()?.let { Color(it) } ?: MaterialTheme.nuvio.colors.textPrimary
+    val shape = StreamBadgeChipDefaults.shape
+    Box(
+        modifier = Modifier
+            .height(StreamBadgeChipSize.STREAM.containerHeight)
+            .clip(shape)
+            .background(background)
+            .padding(horizontal = StreamBadgeChipDefaults.fileSizeHorizontalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = usenetBadgeText(badge.name),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = StreamBadgeChipDefaults.fileSizeFontSize,
+                lineHeight = StreamBadgeChipDefaults.fileSizeLineHeight,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = StreamBadgeChipDefaults.fileSizeLetterSpacing,
+            ),
+            color = textColor,
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable
@@ -123,10 +183,10 @@ internal fun StreamFileSizeBadge(stream: StreamItem) {
     val gib = bytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
     val sizeLabel = if (gib >= 1.0) {
         val roundedGiB = round(gib * 10.0) / 10.0
-        "$roundedGiB ${localizedByteUnit("GB")}"
+        "$roundedGiB ${stringResource(Res.string.unit_bytes_gb)}"
     } else {
         val mib = bytes.toDouble() / (1024.0 * 1024.0)
-        "${round(mib).toInt()} ${localizedByteUnit("MB")}"
+        "${round(mib).toInt()} ${stringResource(Res.string.unit_bytes_mb)}"
     }
 
     val badgeShape = StreamBadgeChipDefaults.shape
@@ -140,7 +200,7 @@ internal fun StreamFileSizeBadge(stream: StreamItem) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = stringResource(Res.string.streams_size, sizeLabel),
+            text = LocalStreamSizeLabelFormat.current(sizeLabel),
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = StreamBadgeChipDefaults.fileSizeFontSize,
                 lineHeight = StreamBadgeChipDefaults.fileSizeLineHeight,

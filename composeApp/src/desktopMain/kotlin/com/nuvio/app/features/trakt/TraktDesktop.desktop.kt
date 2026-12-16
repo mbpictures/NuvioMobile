@@ -67,6 +67,10 @@ internal actual object TraktLibraryStorage {
     actual fun savePayload(payload: String) {
         DesktopPreferences.putString(preferencesName, ProfileScopedKey.of(payloadKey), payload)
     }
+
+    actual fun removeProfile(profileId: Int) {
+        DesktopPreferences.remove(preferencesName, ProfileScopedKey.of(payloadKey, profileId))
+    }
 }
 
 @Composable

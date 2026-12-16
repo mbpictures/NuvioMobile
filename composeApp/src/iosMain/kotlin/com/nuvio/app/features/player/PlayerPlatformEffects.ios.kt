@@ -2,79 +2,70 @@ package com.nuvio.app.features.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.IntSize
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import platform.AVFAudio.AVAudioSession
+import platform.AVFAudio.outputVolume
 import platform.Foundation.NSNotificationCenter
 import platform.MediaPlayer.MPVolumeView
 import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
+import platform.UIKit.UIApplicationWillResignActiveNotification
+import platform.UIKit.UIApplicationState
 import platform.UIKit.UIControlEventValueChanged
 import platform.UIKit.UIScreen
+import platform.UIKit.UISceneActivationStateForegroundActive
+import platform.UIKit.UIWindowScene
 import platform.UIKit.UISlider
+
+private const val playerPictureInPictureDidStartNotification = "NuvioPlayerPictureInPictureDidStart"
+private const val playerPictureInPictureDidStopNotification = "NuvioPlayerPictureInPictureDidStop"
 
 private const val lockPlayerToLandscapeNotification = "NuvioPlayerLockLandscape"
 private const val unlockPlayerOrientationNotification = "NuvioPlayerUnlockOrientation"
-
-/**
- * Shared registry — the active mpv bridge publishes itself here so the Compose-side
- * [ManagePlayerPictureInPicture] hook can drive PiP without holding a direct reference to
- * the bridge.
- */
-internal object IosPictureInPictureSession {
-    private val activeBridgeState = MutableStateFlow<NuvioPlayerBridge?>(null)
-    private val isActiveState = MutableStateFlow(false)
-
-    val isActive: StateFlow<Boolean> = isActiveState.asStateFlow()
-
-    private val listener = object : PictureInPictureStateListener {
-        override fun onPictureInPictureActiveChanged(active: Boolean) {
-            isActiveState.value = active
-        }
-    }
-
-    fun registerBridge(bridge: NuvioPlayerBridge) {
-        activeBridgeState.value?.setPictureInPictureStateListener(null)
-        activeBridgeState.value = bridge
-        bridge.setPictureInPictureStateListener(listener)
-        isActiveState.value = bridge.isPictureInPictureActive()
-    }
-
-    fun unregisterBridge(bridge: NuvioPlayerBridge) {
-        if (activeBridgeState.value === bridge) {
-            bridge.setPictureInPictureStateListener(null)
-            activeBridgeState.value = null
-            isActiveState.value = false
-        }
-    }
-
-    fun start() {
-        activeBridgeState.value?.startPictureInPicture()
-    }
-}
+private var playerLandscapeLockCount = 0
 
 @Composable
 actual fun LockPlayerToLandscape() {
     DisposableEffect(Unit) {
-        NSNotificationCenter.defaultCenter.postNotificationName(
-            lockPlayerToLandscapeNotification,
-            null,
-        )
-
-        onDispose {
+        playerLandscapeLockCount += 1
+        if (playerLandscapeLockCount == 1) {
             NSNotificationCenter.defaultCenter.postNotificationName(
-                unlockPlayerOrientationNotification,
+                lockPlayerToLandscapeNotification,
                 null,
             )
         }
+
+        onDispose {
+            playerLandscapeLockCount -= 1
+            if (playerLandscapeLockCount == 0) {
+                NSNotificationCenter.defaultCenter.postNotificationName(
+                    unlockPlayerOrientationNotification,
+                    null,
+                )
+            }
+        }
     }
 }
+
+@Composable
+actual fun FullscreenPlayerDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            usePlatformInsets = false,
+            useSoftwareKeyboardInset = false,
+        ),
+        content = content,
+    )
+}
+
+@Composable
+actual fun HidePlayerSystemBars() = Unit
 
 @Composable
 actual fun EnterImmersivePlayerMode(keepScreenAwake: Boolean) {
@@ -93,47 +84,69 @@ actual fun EnterImmersivePlayerMode(keepScreenAwake: Boolean) {
 actual fun ManagePlayerPictureInPicture(
     isPlaying: Boolean,
     videoSize: IntSize,
-): PlayerPictureInPictureController {
-    var active by remember { mutableStateOf(IosPictureInPictureSession.isActive.value) }
+): PlayerPictureInPictureController = SystemManagedPictureInPictureController
 
-    LaunchedEffect(Unit) {
-        IosPictureInPictureSession.isActive.collect { value -> active = value }
-    }
-
-    // iOS apps cannot programmatically background themselves, so a manual PiP button
-    // can't deliver the Android-style "tap to minimize + float" UX. AVKit's inline
-    // auto-start (canStartPictureInPictureAutomaticallyFromInline = true) handles PiP
-    // when the user swipes home, which is the native iOS pattern. Report unsupported
-    // so the player header hides the button; isActive still tracks system PiP state
-    // so the rest of the UI reacts when the floating window appears.
-    return remember(active) {
-        object : PlayerPictureInPictureController {
-            override val isSupported: Boolean = false
-            override val isActive: Boolean = active
-            override fun enter() {
-                IosPictureInPictureSession.start()
-            }
-        }
-    }
+private object SystemManagedPictureInPictureController : PlayerPictureInPictureController {
+    override val isSupported: Boolean = false
+    override val isActive: Boolean = false
+    override fun enter() = Unit
 }
 
 @Composable
-actual fun rememberIsInPictureInPicture(): Boolean {
-    var active by remember { mutableStateOf(IosPictureInPictureSession.isActive.value) }
+actual fun rememberIsInPictureInPicture(): Boolean = false
 
-    LaunchedEffect(Unit) {
-        IosPictureInPictureSession.isActive.collect { value -> active = value }
-    }
-
-    return active
-}
+// The iOS player has no audio delay control yet.
+@Composable
+internal actual fun rememberAudioOutputKey(enabled: Boolean): String? = null
 
 @Composable
-actual fun rememberPlayerGestureController(): PlayerGestureController? {
+internal actual fun rememberPlatformPlayerGestureController(): PlayerGestureController? {
     val controller = remember { IOSPlayerGestureController() }
 
     DisposableEffect(controller) {
+        // La luminosità è globale: va restituita appena l'app perde il foreground
+        // (Apple QA1751), altrimenti resta alzata su Home e PiP, dove il player non
+        // viene distrutto e nessuno la ripristinerebbe.
+        val resignObserver = NSNotificationCenter.defaultCenter.addObserverForName(
+            name = UIApplicationWillResignActiveNotification,
+            `object` = null,
+            queue = null,
+        ) { _ ->
+            controller.restoreBrightness()
+        }
+        val activeObserver = NSNotificationCenter.defaultCenter.addObserverForName(
+            name = UIApplicationDidBecomeActiveNotification,
+            `object` = null,
+            queue = null,
+        ) { _ ->
+            controller.reapplyBrightness()
+        }
+        // Su iPad il PiP può partire con l'app ancora attiva: nessun resign, quindi il
+        // delegate del PiP è l'unico punto in cui restituire la luminosità.
+        val pipStartObserver = NSNotificationCenter.defaultCenter.addObserverForName(
+            name = playerPictureInPictureDidStartNotification,
+            `object` = null,
+            queue = null,
+        ) { _ ->
+            controller.restoreBrightness()
+        }
+        val pipStopObserver = NSNotificationCenter.defaultCenter.addObserverForName(
+            name = playerPictureInPictureDidStopNotification,
+            `object` = null,
+            queue = null,
+        ) { _ ->
+            // Sulla Home il PiP si chiude con l'app in background: riaccendere lo schermo
+            // lì sarebbe di nuovo il problema iniziale.
+            if (UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateActive) {
+                controller.reapplyBrightness()
+            }
+        }
+
         onDispose {
+            NSNotificationCenter.defaultCenter.removeObserver(resignObserver)
+            NSNotificationCenter.defaultCenter.removeObserver(activeObserver)
+            NSNotificationCenter.defaultCenter.removeObserver(pipStartObserver)
+            NSNotificationCenter.defaultCenter.removeObserver(pipStopObserver)
             controller.restoreBrightness()
         }
     }
@@ -146,21 +159,25 @@ private class IOSPlayerGestureController : PlayerGestureController {
         hidden = true
         alpha = 0.01
     }
-    private val originalBrightness = UIScreen.mainScreen.brightness
-    private var brightnessRestored = false
+    private var originalBrightness: Pair<UIScreen, Double>? = null
+    private var lastBrightness: Double? = null
 
     override fun currentBrightness(): Float =
-        UIScreen.mainScreen.brightness.toFloat().coerceIn(0.02f, 1f)
+        playerScreen().brightness.toFloat().coerceIn(0f, 1f)
 
     override fun setBrightness(level: Float): Float {
-        val target = level.coerceIn(0.02f, 1f)
-        UIScreen.mainScreen.brightness = target.toDouble()
+        val target = level.coerceIn(0f, 1f)
+        val screen = playerScreen()
+        if (originalBrightness == null) {
+            originalBrightness = screen to screen.brightness
+        }
+        lastBrightness = target.toDouble()
+        screen.brightness = target.toDouble()
         return target
     }
 
     override fun currentVolume(): PlayerAudioLevel {
-        val current = (volumeView.subviews.filterIsInstance<UISlider>().firstOrNull()?.value ?: 0f)
-            .coerceIn(0f, 1f)
+        val current = AVAudioSession.sharedInstance().outputVolume.coerceIn(0f, 1f)
         return PlayerAudioLevel(
             fraction = current,
             isMuted = current <= 0.001f,
@@ -180,8 +197,24 @@ private class IOSPlayerGestureController : PlayerGestureController {
     }
 
     fun restoreBrightness() {
-        if (brightnessRestored) return
-        brightnessRestored = true
-        UIScreen.mainScreen.brightness = originalBrightness
+        val (screen, original) = originalBrightness ?: return
+        originalBrightness = null
+        screen.brightness = original
     }
+
+    fun reapplyBrightness() {
+        val value = lastBrightness ?: return
+        val screen = playerScreen()
+        if (originalBrightness == null) {
+            originalBrightness = screen to screen.brightness
+        }
+        screen.brightness = value
+    }
+}
+
+private fun playerScreen(): UIScreen {
+    val scenes = UIApplication.sharedApplication.connectedScenes.filterIsInstance<UIWindowScene>()
+    val scene = scenes.firstOrNull { it.activationState == UISceneActivationStateForegroundActive && it.keyWindow != null }
+        ?: scenes.firstOrNull { it.activationState == UISceneActivationStateForegroundActive }
+    return scene?.screen ?: UIScreen.mainScreen
 }

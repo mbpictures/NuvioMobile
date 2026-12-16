@@ -27,10 +27,14 @@ internal actual object DownloadsPlatformDownloader {
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
         onSuccess: (localFileUri: String, totalBytes: Long?) -> Unit,
         onFailure: (message: String) -> Unit,
+        onPaused: () -> Unit,
     ): DownloadsTaskHandle {
         onFailure("Downloads are not available on desktop yet.")
         return NoOpDownloadsTaskHandle
     }
+
+    actual fun restoreItem(item: DownloadItem): DownloadItem =
+        if (item.status == DownloadStatus.Downloading) item.copy(status = DownloadStatus.Paused) else item
 
     actual fun removeFile(localFileUri: String?): Boolean = false
 

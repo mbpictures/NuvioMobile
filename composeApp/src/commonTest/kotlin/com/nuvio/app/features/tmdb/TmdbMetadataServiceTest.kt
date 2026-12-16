@@ -3,6 +3,7 @@ package com.nuvio.app.features.tmdb
 import com.nuvio.app.features.details.MetaCompany
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaPerson
+import com.nuvio.app.features.details.MetaTrailer
 import com.nuvio.app.features.details.MetaVideo
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -121,7 +122,7 @@ class TmdbMetadataServiceTest {
     }
 
     @Test
-    fun `applyEnrichment replaces episode release only when enabled`() {
+    fun `applyEnrichment does not replace episode release dates from TMDB`() {
         val addonRelease = "2023-12-31T19:00:00Z"
         val base = MetaDetails(
             id = "tt1234567",
@@ -147,25 +148,18 @@ class TmdbMetadataServiceTest {
             ),
         )
 
-        val disabled = TmdbMetadataService.applyEnrichment(
+        val result = TmdbMetadataService.applyEnrichment(
             meta = base,
             enrichment = null,
             episodeMap = episodes,
             settings = TmdbSettings(enabled = true),
         )
-        val enabled = TmdbMetadataService.applyEnrichment(
-            meta = base,
-            enrichment = null,
-            episodeMap = episodes,
-            settings = TmdbSettings(enabled = true, useReleaseDates = true),
-        )
 
-        assertEquals(addonRelease, disabled.videos.first().released)
-        assertEquals("2024-01-01", enabled.videos.first().released)
+        assertEquals(addonRelease, result.videos.first().released)
     }
 
     @Test
-    fun `applyEnrichment replaces top level release dates only when enabled`() {
+    fun `applyEnrichment does not replace top level release dates from TMDB`() {
         val base = MetaDetails(
             id = "tt1234567",
             type = "series",
@@ -195,23 +189,64 @@ class TmdbMetadataServiceTest {
             networks = emptyList(),
         )
 
-        val disabled = TmdbMetadataService.applyEnrichment(
+        val result = TmdbMetadataService.applyEnrichment(
             meta = base,
             enrichment = enrichment,
             episodeMap = emptyMap(),
             settings = TmdbSettings(enabled = true),
         )
-        val enabled = TmdbMetadataService.applyEnrichment(
-            meta = base,
-            enrichment = enrichment,
-            episodeMap = emptyMap(),
-            settings = TmdbSettings(enabled = true, useReleaseDates = true),
+
+        assertEquals(base.releaseInfo, result.releaseInfo)
+        assertEquals(base.lastAirDate, result.lastAirDate)
+    }
+
+    @Test
+    fun `applyEnrichment merges addon trailers with TMDB trailers`() {
+        val addonYouTube = MetaTrailer(id = "yt", key = "aaaaaaaaaaa", name = "Addon", site = "YouTube")
+        val addonDirect = MetaTrailer(
+            id = "https://cdn.example/trailer.mp4",
+            key = "https://cdn.example/trailer.mp4",
+            name = "Direct",
+            site = "Direct",
+            url = "https://cdn.example/trailer.mp4",
+        )
+        val tmdbTrailer = MetaTrailer(id = "tmdb", key = "bbbbbbbbbbb", name = "TMDB", site = "YouTube", fromTmdb = true)
+        val tmdbDuplicate = MetaTrailer(id = "tmdb-dup", key = "aaaaaaaaaaa", name = "TMDB copy", site = "YouTube", fromTmdb = true)
+        val base = MetaDetails(
+            id = "tt1234567",
+            type = "movie",
+            name = "Movie",
+            trailers = listOf(addonYouTube, addonDirect),
         )
 
-        assertEquals(base.releaseInfo, disabled.releaseInfo)
-        assertEquals(base.lastAirDate, disabled.lastAirDate)
-        assertEquals("2024-01-01", enabled.releaseInfo)
-        assertEquals("2024-12-31", enabled.lastAirDate)
+        val result = TmdbMetadataService.applyEnrichment(
+            meta = base,
+            enrichment = TmdbEnrichment(
+                localizedTitle = null,
+                description = null,
+                genres = emptyList(),
+                backdrop = null,
+                logo = null,
+                poster = null,
+                people = emptyList(),
+                director = emptyList(),
+                writer = emptyList(),
+                releaseInfo = null,
+                rating = null,
+                runtimeMinutes = null,
+                ageRating = null,
+                status = null,
+                countries = emptyList(),
+                language = null,
+                productionCompanies = emptyList(),
+                networks = emptyList(),
+                trailers = listOf(tmdbTrailer, tmdbDuplicate),
+            ),
+            episodeMap = emptyMap(),
+            settings = TmdbSettings(enabled = true),
+        )
+
+        assertEquals(listOf("tmdb", "tmdb-dup", "https://cdn.example/trailer.mp4"), result.trailers.map { it.id })
     }
 
     @Test
@@ -280,6 +315,18 @@ class TmdbMetadataServiceTest {
         assertTrue(containsCjkOrHangul("김수현"))
         assertFalse(containsCjkOrHangul("Atsuko Tanaka"))
         assertFalse(containsCjkOrHangul("Scarlett Johansson"))
+    }
+
+    @Test
+    fun `isTalkShowGuestAppearance skips talk show guests but keeps hosts and other series`() {
+        assertTrue(isTalkShowGuestAppearance(listOf(10767, 35), "Self - Guest"))
+        assertTrue(isTalkShowGuestAppearance(listOf(10767), "Self"))
+        assertTrue(isTalkShowGuestAppearance(listOf(10767), null))
+        assertFalse(isTalkShowGuestAppearance(listOf(10767), "Self - Host"))
+        assertFalse(isTalkShowGuestAppearance(listOf(10767), "Co-Host"))
+        assertFalse(isTalkShowGuestAppearance(listOf(18, 80), "Self"))
+        assertFalse(isTalkShowGuestAppearance(emptyList(), "Detective Ghost"))
+        assertTrue(isTalkShowGuestAppearance(listOf(10767), "Ghost"))
     }
 
     @Test

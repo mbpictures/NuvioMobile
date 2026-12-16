@@ -225,11 +225,4 @@ class HlsPlaylistTest {
         assertNull(parseHexBytes("0xABC"))
         assertNull(parseHexBytes("xy"))
     }
-
-    @Test
-    fun `output file name swaps extension to match container`() {
-        assertEquals("Movie_abc.ts", hlsOutputFileName("Movie_abc.m3u8", isFmp4 = false))
-        assertEquals("Movie_abc.mp4", hlsOutputFileName("Movie_abc.ts", isFmp4 = true))
-        assertEquals("noext.ts", hlsOutputFileName("noext", isFmp4 = false))
-    }
 }

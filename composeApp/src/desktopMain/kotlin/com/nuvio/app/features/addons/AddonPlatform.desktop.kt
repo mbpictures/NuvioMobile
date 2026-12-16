@@ -5,6 +5,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.charset.Charset
 import java.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -69,7 +70,6 @@ private val addonHttpClientNoRedirects: HttpClient = HttpClient.newBuilder()
     .followRedirects(HttpClient.Redirect.NEVER)
     .build()
 
-private const val maxRawResponseBodyChars = 1024 * 1024
 private const val truncationSuffix = "\n...[truncated]"
 
 private fun requestAllowsBody(method: String): Boolean =
@@ -89,6 +89,7 @@ private suspend fun executeRequest(
     headers: Map<String, String>,
     body: String,
     followRedirects: Boolean = true,
+    bodyBytes: ByteArray? = null,
 ) = withContext(Dispatchers.IO) {
     val builder = HttpRequest.newBuilder()
         .uri(URI.create(url))
@@ -99,13 +100,22 @@ private suspend fun executeRequest(
     }
 
     val request = if (requestAllowsBody(method)) {
-        builder.method(method.uppercase(), HttpRequest.BodyPublishers.ofString(body))
+        builder.method(method.uppercase(), HttpRequest.BodyPublishers.ofByteArray(bodyBytes ?: body.toByteArray(Charsets.UTF_8)))
     } else {
         builder.method(method.uppercase(), HttpRequest.BodyPublishers.noBody())
     }.build()
 
     val client = if (followRedirects) addonHttpClient else addonHttpClientNoRedirects
-    client.send(request, HttpResponse.BodyHandlers.ofString())
+    client.send(request, HttpResponse.BodyHandlers.ofByteArray())
+}
+
+private fun HttpResponse<ByteArray>.bodyText(bytes: ByteArray = body()): String {
+    val charset = headers().firstValue("Content-Type").orElse("")
+        .substringAfter("charset=", "")
+        .substringBefore(';')
+        .trim(' ', '"')
+        .let { name -> runCatching { Charset.forName(name) }.getOrDefault(Charsets.UTF_8) }
+    return String(bytes, charset)
 }
 
 private suspend fun executeTextRequest(
@@ -115,7 +125,7 @@ private suspend fun executeTextRequest(
     body: String = "",
 ): String {
     val response = executeRequest(method, url, headers, body)
-    val payload = response.body()
+    val payload = response.bodyText()
     if (response.statusCode() !in 200..299) {
         error("Request failed with HTTP ${response.statusCode()}")
     }
@@ -175,20 +185,19 @@ actual suspend fun httpRequestRaw(
     body: String,
     followRedirects: Boolean,
     maxResponseBodyBytes: Int,
+    bodyBytes: ByteArray?,
 ): RawHttpResponse {
-    val response = executeRequest(method, url, headers, body, followRedirects)
+    val response = executeRequest(method, url, headers, body, followRedirects, bodyBytes)
     val payload = response.body()
-    val maxChars = minOf(maxRawResponseBodyChars, maxResponseBodyBytes.coerceAtLeast(0))
-    val limitedPayload = if (payload.length > maxChars) {
-        payload.take(maxChars) + truncationSuffix
-    } else {
-        payload
-    }
+    val limit = maxResponseBodyBytes.coerceAtLeast(0)
+    val limitedPayload = if (payload.size > limit) payload.copyOf(limit) else payload
+    val text = response.bodyText(limitedPayload)
     return RawHttpResponse(
         status = response.statusCode(),
         statusText = response.version().toString(),
         url = response.uri().toString(),
-        body = limitedPayload,
+        body = if (payload.size > limit) text + truncationSuffix else text,
+        bodyBytes = limitedPayload,
         headers = response.headers().map().entries.associate { (key, values) ->
             key.lowercase() to values.joinToString(",")
         },

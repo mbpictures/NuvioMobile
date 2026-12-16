@@ -13,6 +13,13 @@ internal actual object AuthStorage {
         DesktopPreferences.putString(preferencesName, anonymousUserIdKey, userId)
     }
 
+    actual fun loadFlag(key: String): Boolean =
+        DesktopPreferences.getBoolean(preferencesName, key) == true
+
+    actual fun saveFlag(key: String, value: Boolean) {
+        DesktopPreferences.putBoolean(preferencesName, key, value)
+    }
+
     actual fun clearAnonymousUserId() {
         DesktopPreferences.remove(preferencesName, anonymousUserIdKey)
     }

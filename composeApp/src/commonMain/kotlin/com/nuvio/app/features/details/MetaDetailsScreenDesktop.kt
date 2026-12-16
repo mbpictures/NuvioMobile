@@ -246,6 +246,7 @@ internal fun MetaDetailsScreenDesktop(
                     episodeImdbRatings = ImdbEpisodeRatingsRepository.getEpisodeRatings(
                         imdbId = imdbId,
                         tmdbId = tmdbId,
+                        addonEpisodes = meta.videos.map { AddonEpisodeAirDate(it.season, it.episode, it.released) },
                     )
                 }
 

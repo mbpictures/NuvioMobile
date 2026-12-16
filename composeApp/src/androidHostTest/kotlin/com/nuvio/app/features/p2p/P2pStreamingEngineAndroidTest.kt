@@ -1,11 +1,15 @@
 package com.nuvio.app.features.p2p
 
+import com.nuvio.engine.NuvioStorageMode
 import com.nuvio.engine.NuvioUploadMode
 import com.nuvio.engine.NuvioTorrentProfile
 import java.io.File
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class P2pStreamingEngineAndroidTest {
     @Test
@@ -18,14 +22,16 @@ class P2pStreamingEngineAndroidTest {
             cacheDirectory = cacheDirectory,
             uploadEnabled = true,
             torrentProfile = P2pTorrentProfile.FAST,
-            diskCacheCapacityBytes = P2pCacheSize.GB_5.bytes,
+            cacheSize = P2pCacheSize.GB_5,
+            memoryStorageCapacityBytes = MinP2pMemoryStorageBytes,
         )
         val downloadOnly = buildNuvioEngineConfig(
             stateDirectory = stateDirectory,
             cacheDirectory = cacheDirectory,
             uploadEnabled = false,
             torrentProfile = P2pTorrentProfile.SOFT,
-            diskCacheCapacityBytes = P2pCacheSize.NONE.bytes,
+            cacheSize = P2pCacheSize.NONE,
+            memoryStorageCapacityBytes = MinP2pMemoryStorageBytes,
         )
 
         assertEquals(0, uploading.streamInactivityTimeoutMilliseconds)
@@ -36,6 +42,49 @@ class P2pStreamingEngineAndroidTest {
         assertEquals(NuvioUploadMode.Disabled, downloadOnly.uploadMode)
         assertEquals(NuvioTorrentProfile.Soft, downloadOnly.torrentProfile)
         assertEquals(0L, downloadOnly.diskCacheCapacityBytes)
+        assertEquals(NuvioStorageMode.Disk, uploading.storageMode)
+        assertEquals(NuvioStorageMode.Disk, downloadOnly.storageMode)
+    }
+
+    @Test
+    fun memoryOnlyCacheSelectsEngineMemoryStorage() {
+        val config = buildNuvioEngineConfig(
+            stateDirectory = File("state"),
+            cacheDirectory = File("cache"),
+            uploadEnabled = true,
+            torrentProfile = P2pTorrentProfile.BALANCED,
+            cacheSize = P2pCacheSize.MEMORY_ONLY,
+            memoryStorageCapacityBytes = 256L * 1024L * 1024L,
+        )
+
+        assertEquals(NuvioStorageMode.Memory, config.storageMode)
+        assertEquals(256L * 1024L * 1024L, config.memoryStorageCapacityBytes)
+        assertEquals(0L, config.diskCacheCapacityBytes)
+    }
+
+    @Test
+    fun memoryStorageCapacityFollowsDeviceMemoryWithinBounds() {
+        val gib = 1024L * 1024L * 1024L
+        assertEquals(256L * 1024L * 1024L, p2pMemoryStorageCapacityBytes(2L * gib, lowRamDevice = false))
+        assertEquals(MinP2pMemoryStorageBytes, p2pMemoryStorageCapacityBytes(512L * 1024L * 1024L, lowRamDevice = false))
+        assertEquals(MaxP2pMemoryStorageBytes, p2pMemoryStorageCapacityBytes(8L * gib, lowRamDevice = false))
+        assertEquals(MinP2pMemoryStorageBytes, p2pMemoryStorageCapacityBytes(8L * gib, lowRamDevice = true))
+    }
+
+    @Test
+    fun payloadMeasurementSumsStoredBytesOfEveryPayloadFile() {
+        val cacheDirectory = Files.createTempDirectory("nuvio-engine-cache-").toFile()
+        try {
+            File(cacheDirectory, "payload/$TORRENT_ID/season").mkdirs()
+            File(cacheDirectory, "payload/$TORRENT_ID/video.mkv").writeText("12345")
+            File(cacheDirectory, "payload/$TORRENT_ID/season/episode.mkv").writeText("123")
+            File(cacheDirectory, "state.bin").writeText("ignored")
+
+            assertEquals(8L, measureP2pPayloadBytes(cacheDirectory) { it.length() })
+            assertEquals(0L, measureP2pPayloadBytes(File(cacheDirectory, "missing")) { it.length() })
+        } finally {
+            cacheDirectory.deleteRecursively()
+        }
     }
 
     @Test
@@ -137,5 +186,55 @@ class P2pStreamingEngineAndroidTest {
                 fallbackMessage = "unknown",
             )
         )
+    }
+
+    @Test
+    fun nestedPayloadMovesToTheEnginePayloadDirectory() {
+        val cacheDirectory = Files.createTempDirectory("nuvio-engine-cache-").toFile()
+        try {
+            val legacy = File(cacheDirectory, "payload/payload/$TORRENT_ID").apply { mkdirs() }
+            File(legacy, "video.mkv").writeText("cached")
+
+            migrateNestedPayloadDirectory(cacheDirectory)
+
+            assertEquals("cached", File(cacheDirectory, "payload/$TORRENT_ID/video.mkv").readText())
+            assertFalse(File(cacheDirectory, "payload/payload").exists())
+        } finally {
+            cacheDirectory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nestedPayloadNeverReplacesCurrentPayload() {
+        val cacheDirectory = Files.createTempDirectory("nuvio-engine-cache-").toFile()
+        try {
+            val current = File(cacheDirectory, "payload/$TORRENT_ID").apply { mkdirs() }
+            File(current, "video.mkv").writeText("current")
+            val legacy = File(cacheDirectory, "payload/payload/$TORRENT_ID").apply { mkdirs() }
+            File(legacy, "video.mkv").writeText("stale")
+
+            migrateNestedPayloadDirectory(cacheDirectory)
+
+            assertEquals("current", File(current, "video.mkv").readText())
+            assertFalse(File(cacheDirectory, "payload/payload").exists())
+        } finally {
+            cacheDirectory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun missingNestedPayloadLeavesCacheUntouched() {
+        val cacheDirectory = Files.createTempDirectory("nuvio-engine-cache-").toFile()
+        try {
+            migrateNestedPayloadDirectory(cacheDirectory)
+
+            assertTrue(cacheDirectory.listFiles().isNullOrEmpty())
+        } finally {
+            cacheDirectory.deleteRecursively()
+        }
+    }
+
+    private companion object {
+        const val TORRENT_ID = "0123456789abcdef0123456789abcdef01234567"
     }
 }

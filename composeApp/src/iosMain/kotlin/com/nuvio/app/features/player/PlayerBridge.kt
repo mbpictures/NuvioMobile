@@ -13,12 +13,16 @@ interface NuvioPlayerBridge {
         videoUrl: String,
         audioUrl: String?,
         headersJson: String?,
-        subtitlesJson: String? = null
+        subtitlesJson: String? = null,
+        // libmpv `demuxer-lavf-o` value (ClearKey keys), empty to clear it.
+        lavfOptions: String? = null
     )
     fun play()
     fun pause()
     fun seekTo(positionMs: Long)
     fun seekBy(offsetMs: Long)
+    fun setSystemControlHandler(handler: PlayerSystemControlHandler?)
+    fun getKeepsPlaybackInBackground(): Boolean
     fun retry()
     fun updateNowPlayingMetadata(
         title: String,
@@ -58,12 +62,20 @@ interface NuvioPlayerBridge {
     fun getSubtitleTrackLabel(at: Int): String
     fun getSubtitleTrackLang(at: Int): String
     fun isSubtitleTrackSelected(at: Int): Boolean
+    fun getSubtitleTrackCodec(at: Int): String
     fun selectAudioTrack(trackId: Int)
+    fun applyAudioLanguagePreferences(languages: List<String>)
     fun selectSubtitleTrack(trackId: Int)
     fun setSubtitleUrl(url: String)
+    /**
+     * Loads the local subtitle file at [path] in place of the external track loaded from
+     * [replacedUrl], keeping that track's title and language. Earlier AutoSync copies are dropped.
+     */
+    fun replaceExternalSubtitle(replacedUrl: String, path: String)
     fun clearExternalSubtitle()
     fun clearExternalSubtitleAndSelect(trackId: Int)
     fun setSubtitleDelayMs(delayMs: Int)
+    fun setSubtitleTextHandler(handler: SubtitleTextHandler?)
     fun applySubtitleStyle(
         textColor: String,
         backgroundColor: String,
@@ -73,8 +85,13 @@ interface NuvioPlayerBridge {
         fontSize: Float,
         subPos: Int,
         stripSdh: Boolean,
+        styledOverlay: Boolean,
+        customizeAss: Boolean,
+        assScale: Double,
     )
     fun getIsLoading(): Boolean
+    /** mpv has not loaded the current file yet. */
+    fun getIsOpening(): Boolean
     fun getIsPlaying(): Boolean
     fun getIsEnded(): Boolean
     fun getDurationMs(): Long
@@ -82,17 +99,12 @@ interface NuvioPlayerBridge {
     fun getBufferedMs(): Long
     fun getPlaybackSpeed(): Float
     fun getErrorMessage(): String
+    fun getProperty(name: String): String
     fun destroy()
-
-    fun isPictureInPictureSupported(): Boolean
-    fun isPictureInPictureActive(): Boolean
-    fun startPictureInPicture()
-    fun stopPictureInPicture()
-    fun setPictureInPictureStateListener(listener: PictureInPictureStateListener?)
 }
 
-interface PictureInPictureStateListener {
-    fun onPictureInPictureActiveChanged(active: Boolean)
+fun interface SubtitleTextHandler {
+    fun onTextChanged(text: String)
 }
 
 /**

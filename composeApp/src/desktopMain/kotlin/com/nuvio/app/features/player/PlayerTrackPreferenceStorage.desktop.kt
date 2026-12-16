@@ -16,6 +16,7 @@ internal actual object PlayerTrackPreferenceStorage {
     private const val audioNameKey = "audio_name"
     private const val audioTrackIdKey = "audio_track_id"
     private const val subtitleDelayMsKey = "subtitle_delay_ms"
+    private const val audioDelayMsKey = "audio_delay_ms"
 
     actual fun load(contentId: String): PersistedPlayerTrackPreference? {
         val id = contentId.normalizedStorageId() ?: return null
@@ -73,6 +74,21 @@ internal actual object PlayerTrackPreferenceStorage {
             scopedKey(subtitleDelayMsKey, id),
             delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS),
         )
+    }
+
+    actual fun loadAudioDelayMs(audioOutputKey: String): Int? {
+        val id = audioOutputKey.normalizedStorageId() ?: return null
+        return DesktopPreferences.getInt(preferencesName, scopedKey(audioDelayMsKey, id))
+    }
+
+    actual fun saveAudioDelayMs(audioOutputKey: String, delayMs: Int) {
+        val id = audioOutputKey.normalizedStorageId() ?: return
+        val key = scopedKey(audioDelayMsKey, id)
+        if (delayMs == 0) {
+            DesktopPreferences.remove(preferencesName, key)
+        } else {
+            DesktopPreferences.putInt(preferencesName, key, delayMs.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS))
+        }
     }
 
     private fun loadString(field: String, contentId: String): String? =
