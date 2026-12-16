@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 actual object AppUpdaterPlatform {
     private const val preferencesName = "nuvio_updater"
     private const val ignoredTagKey = "ignored_release_tag"
+    private const val updateChannelKey = "update_channel"
 
     private val osName: String = System.getProperty("os.name").orEmpty().lowercase()
     private val isWindows: Boolean = osName.contains("win")
@@ -48,6 +49,16 @@ actual object AppUpdaterPlatform {
 
     actual fun setIgnoredTag(tag: String?) {
         DesktopPreferences.putNullableString(preferencesName, ignoredTagKey, tag)
+    }
+
+    actual fun getUpdateChannel(): String? = DesktopPreferences.getString(preferencesName, updateChannelKey)
+
+    actual fun setUpdateChannel(channel: String) {
+        DesktopPreferences.putNullableString(preferencesName, updateChannelKey, channel)
+    }
+
+    actual fun deleteDownloadedApk(path: String) {
+        File(path).delete()
     }
 
     actual suspend fun downloadApk(

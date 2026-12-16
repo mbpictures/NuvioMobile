@@ -24,20 +24,38 @@ import java.util.Locale
 internal actual object ThemeSettingsStorage {
     private const val preferencesName = "nuvio_theme_settings"
     private const val selectedThemeKey = "selected_theme"
+    private const val customThemeColorsKey = "custom_theme_colors"
+    private const val navBarGlowEnabledKey = "nav_bar_glow_enabled"
     private const val amoledEnabledKey = "amoled_enabled"
     private const val liquidGlassNativeTabBarEnabledKey = "liquid_glass_native_tab_bar_enabled"
     private const val selectedAppLanguageKey = "selected_app_language"
     private const val navBarStyleKey = "nav_bar_style"
     private val profileScopedSyncKeys = listOf(
         selectedThemeKey,
+        customThemeColorsKey,
+        navBarGlowEnabledKey,
         amoledEnabledKey,
         liquidGlassNativeTabBarEnabledKey,
         navBarStyleKey,
     )
     private val globalSyncKeys = listOf(selectedAppLanguageKey)
 
-    actual fun loadSelectedTheme(): String? =
-        DesktopPreferences.getString(preferencesName, ProfileScopedKey.of(selectedThemeKey))
+    actual fun loadSelectedTheme(profileId: Int): String? =
+        DesktopPreferences.getString(preferencesName, ProfileScopedKey.of(selectedThemeKey, profileId))
+
+    actual fun loadCustomThemeColors(profileId: Int): String? =
+        DesktopPreferences.getString(preferencesName, ProfileScopedKey.of(customThemeColorsKey, profileId))
+
+    actual fun saveCustomThemeColors(colors: String) {
+        DesktopPreferences.putString(preferencesName, ProfileScopedKey.of(customThemeColorsKey), colors)
+    }
+
+    actual fun loadNavBarGlowEnabled(): Boolean? =
+        DesktopPreferences.getBoolean(preferencesName, ProfileScopedKey.of(navBarGlowEnabledKey))
+
+    actual fun saveNavBarGlowEnabled(enabled: Boolean) {
+        DesktopPreferences.putBoolean(preferencesName, ProfileScopedKey.of(navBarGlowEnabledKey), enabled)
+    }
 
     actual fun saveSelectedTheme(themeName: String) {
         DesktopPreferences.putString(preferencesName, ProfileScopedKey.of(selectedThemeKey), themeName)
@@ -86,6 +104,8 @@ internal actual object ThemeSettingsStorage {
 
     actual fun exportToSyncPayload(): JsonObject = buildJsonObject {
         loadSelectedTheme()?.let { put(selectedThemeKey, encodeSyncString(it)) }
+        loadCustomThemeColors()?.let { put(customThemeColorsKey, encodeSyncString(it)) }
+        loadNavBarGlowEnabled()?.let { put(navBarGlowEnabledKey, encodeSyncBoolean(it)) }
         loadAmoledEnabled()?.let { put(amoledEnabledKey, encodeSyncBoolean(it)) }
         loadLiquidGlassNativeTabBarEnabled()?.let { put(liquidGlassNativeTabBarEnabledKey, encodeSyncBoolean(it)) }
         loadSelectedAppLanguage()?.let { put(selectedAppLanguageKey, encodeSyncString(it)) }
@@ -99,6 +119,8 @@ internal actual object ThemeSettingsStorage {
             .forEach { DesktopPreferences.remove(preferencesName, it) }
 
         payload.decodeSyncString(selectedThemeKey)?.let(::saveSelectedTheme)
+        payload.decodeSyncString(customThemeColorsKey)?.let(::saveCustomThemeColors)
+        payload.decodeSyncBoolean(navBarGlowEnabledKey)?.let(::saveNavBarGlowEnabled)
         payload.decodeSyncBoolean(amoledEnabledKey)?.let(::saveAmoledEnabled)
         payload.decodeSyncBoolean(liquidGlassNativeTabBarEnabledKey)?.let(::saveLiquidGlassNativeTabBarEnabled)
         payload.decodeSyncString(selectedAppLanguageKey)?.let(::saveSelectedAppLanguage)

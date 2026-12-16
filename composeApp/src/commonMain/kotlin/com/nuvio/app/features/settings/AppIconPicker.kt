@@ -23,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.BasicAlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,10 +46,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.core.ui.dismissNuvioBottomSheet
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.SurfaceEdge
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.features.membership.MemberAccessRepository
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
@@ -157,6 +160,7 @@ private fun AppIconPickerDialog(
                 .widthIn(max = tokens.components.dialogMaxWidth),
             shape = tokens.shapes.dialog,
             color = tokens.colors.surfaceDialog,
+            border = BorderStroke(tokens.borders.thin, SurfaceEdge),
         ) {
             AppIconPickerContent(
                 state = state,
@@ -175,6 +179,13 @@ private fun AppIconPickerContent(
     modifier: Modifier = Modifier,
 ) {
     val tokens = MaterialTheme.nuvio
+    val access by remember {
+        MemberAccessRepository.ensureStarted()
+        MemberAccessRepository.access
+    }.collectAsStateWithLifecycle()
+    val icons = AppIconOption.entries.filter { icon ->
+        icon == state.selected || icon.entitlement?.let(access.entitlements::includes) ?: true
+    }
     val horizontalPadding = if (columns == 4) tokens.spacing.dialogPadding else tokens.spacing.screenHorizontal
     Column(
         modifier = modifier
@@ -208,7 +219,7 @@ private fun AppIconPickerContent(
 
         Spacer(modifier = Modifier.height(18.dp))
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            AppIconOption.entries.chunked(columns).forEach { rowIcons ->
+            icons.chunked(columns).forEach { rowIcons ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -274,10 +285,9 @@ private fun AppIconChoice(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (pending) {
-                                CircularProgressIndicator(
+                                NuvioLoadingIndicator(
                                     modifier = Modifier.size(14.dp),
                                     color = tokens.colors.onAccent,
-                                    strokeWidth = 2.dp,
                                 )
                             } else {
                                 Icon(

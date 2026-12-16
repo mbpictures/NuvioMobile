@@ -3,6 +3,8 @@ package com.nuvio.app.features.plugins
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.network.SupabaseProvider
 import com.nuvio.app.features.addons.httpGetText
+import com.nuvio.app.features.profiles.NuvioProfile
+import com.nuvio.app.features.profiles.ProfilePreload
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.features.plugins.runtime.PluginRuntime
@@ -76,8 +78,9 @@ actual object PluginRepository {
     actual val uiState: StateFlow<PluginsUiState> = _uiState.asStateFlow()
 
     private var initialized = false
-    private var pulledFromServer = false
     private var currentProfileId = 1
+    private val statePreload = ProfilePreload<LoadedPluginState>()
+    private var preloadedState: LoadedPluginState? = null
     private val activeRefreshJobs = mutableMapOf<String, Job>()
     private val persistenceGeneration = atomic(0L)
     private val persistenceRevision = atomic(0L)
@@ -99,14 +102,22 @@ actual object PluginRepository {
         }
     }
 
+    actual suspend fun preload(profileId: Int) {
+        val profile = ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == profileId }
+        val effectiveProfileId = effectiveProfileId(profile, profileId)
+        val loadedState = withContext(Dispatchers.Default) { loadStateAsUiState(effectiveProfileId) }
+        statePreload.put(effectiveProfileId, loadedState)
+    }
+
     actual fun onProfileChanged(profileId: Int) {
         val effectiveProfileId = resolveEffectiveProfileId(profileId)
+        val preloaded = statePreload.take(effectiveProfileId)
         if (effectiveProfileId == currentProfileId && initialized) return
 
         cancelActiveRefreshes()
         currentProfileId = effectiveProfileId
         initialized = false
-        pulledFromServer = false
+        preloadedState = preloaded
         _uiState.value = PluginsUiState()
     }
 
@@ -115,7 +126,7 @@ actual object PluginRepository {
         persistenceGeneration.incrementAndGet()
         currentProfileId = 1
         initialized = false
-        pulledFromServer = false
+        preloadedState = null
         _uiState.value = PluginsUiState()
     }
 
@@ -132,16 +143,6 @@ actual object PluginRepository {
                 .decodeList<PluginRow>()
 
             val urls = dedupeManifestUrls(rows.map { it.url })
-            if (urls.isEmpty() && !pulledFromServer) {
-                val localUrls = _uiState.value.repositories.map { it.manifestUrl }
-                if (localUrls.isNotEmpty()) {
-                    initialize()
-                    pulledFromServer = true
-                    pushToServer()
-                    return
-                }
-            }
-
             val existingState = _uiState.value
             val existingReposByUrl = existingState.repositories.associateBy { it.manifestUrl }
             val nowEpochMs = currentEpochMillis()
@@ -181,7 +182,6 @@ actual object PluginRepository {
                 refreshRepository(repository.manifestUrl, pushAfterRefresh = false)
             }
 
-            pulledFromServer = true
             initialized = true
         }.onFailure { error ->
             log.e(error) { "pullFromServer failed" }
@@ -264,6 +264,7 @@ actual object PluginRepository {
                 }
 
                 _uiState.update { state ->
+                    if (state.repositories.none { it.manifestUrl == manifestUrl }) return@update state
                     result.fold(
                         onSuccess = { (repo, scrapers) ->
                             val updatedRepos = state.repositories.map { existing ->
@@ -331,6 +332,10 @@ actual object PluginRepository {
         persist()
     }
 
+    actual fun setLocalPluginSearchPaused(paused: Boolean) {
+        PluginRuntime.setSearchPaused(paused)
+    }
+
     actual fun getEnabledScrapersForType(type: String): List<PluginScraper> {
         initialize()
         if (!_uiState.value.pluginsEnabled) return emptyList()
@@ -347,12 +352,13 @@ actual object PluginRepository {
         val mediaType = if (scraper.supportsType("movie")) "movie" else "tv"
         val season = if (mediaType == "tv") 1 else null
         val episode = if (mediaType == "tv") 1 else null
-        return executeScraper(
+        return executeScraperInternal(
             scraper = scraper,
             tmdbId = "603",
             mediaType = mediaType,
             season = season,
             episode = episode,
+            respectSearchPause = false,
         )
     }
 
@@ -362,6 +368,22 @@ actual object PluginRepository {
         mediaType: String,
         season: Int?,
         episode: Int?,
+    ): Result<List<PluginRuntimeResult>> = executeScraperInternal(
+        scraper = scraper,
+        tmdbId = tmdbId,
+        mediaType = mediaType,
+        season = season,
+        episode = episode,
+        respectSearchPause = true,
+    )
+
+    private suspend fun executeScraperInternal(
+        scraper: PluginScraper,
+        tmdbId: String,
+        mediaType: String,
+        season: Int?,
+        episode: Int?,
+        respectSearchPause: Boolean,
     ): Result<List<PluginRuntimeResult>> {
         val resolvedTmdbId = resolvePluginTmdbId(
             tmdbId = tmdbId,
@@ -372,10 +394,11 @@ actual object PluginRepository {
             PluginRuntime.executePlugin(
                 code = scraper.code,
                 tmdbId = resolvedTmdbId,
-                mediaType = normalizePluginType(mediaType),
+                mediaType = jsPluginMediaType(normalizePluginType(mediaType), scraper.supportedTypes, season, episode),
                 season = season,
                 episode = episode,
                 scraperId = scraper.id,
+                respectSearchPause = respectSearchPause,
             )
         }
     }
@@ -580,11 +603,12 @@ actual object PluginRepository {
 
         if (currentProfileId != profileId) {
             cancelActiveRefreshes()
-            pulledFromServer = false
         }
 
+        val preloaded = preloadedState.takeIf { currentProfileId == profileId }
+        preloadedState = null
         currentProfileId = profileId
-        val loadedState = loadStateAsUiState(profileId)
+        val loadedState = preloaded ?: loadStateAsUiState(profileId)
         _uiState.value = loadedState.state
         initialized = true
         if (loadedState.requiresMigration) persist()
@@ -652,8 +676,9 @@ actual object PluginRepository {
         return if (query.isEmpty()) manifestPath else "$manifestPath?$query"
     }
 
-    private fun resolveEffectiveProfileId(profileId: Int): Int {
-        val active = ProfileRepository.state.value.activeProfile
-        return if (active != null && !active.id.isBlank() && active.usesPrimaryPlugins) 1 else profileId
-    }
+    private fun resolveEffectiveProfileId(profileId: Int): Int =
+        effectiveProfileId(ProfileRepository.state.value.activeProfile, profileId)
+
+    private fun effectiveProfileId(profile: NuvioProfile?, profileId: Int): Int =
+        if (profile != null && !profile.id.isBlank() && profile.usesPrimaryPlugins) 1 else profileId
 }

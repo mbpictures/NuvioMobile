@@ -1,6 +1,7 @@
 package com.nuvio.app.features.simkl
 
 import com.nuvio.app.features.library.LibraryItem
+import com.nuvio.app.features.library.LibraryMembershipLookup
 import com.nuvio.app.features.library.LibrarySection
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.tracking.TrackingLibraryProvider
@@ -12,6 +13,8 @@ import com.nuvio.app.features.tracking.TrackingMembershipRemovalImpact
 import com.nuvio.app.features.tracking.TrackingMembershipResolution
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingRefreshIntent
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +38,9 @@ object SimklLibraryRepository {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _uiState = MutableStateFlow(SimklLibraryUiState())
     val uiState: StateFlow<SimklLibraryUiState> = _uiState.asStateFlow()
+    private val publicationLock = SynchronizedObject()
+    private val projectionCache = SimklSnapshotProjectionCache(SimklSyncSnapshot::toSimklLibraryProjection)
+    private var publishedSyncState: SimklSyncUiState? = null
 
     init {
         scope.launch {
@@ -149,14 +155,18 @@ object SimklLibraryRepository {
     }
 
     private fun publish(syncState: SimklSyncUiState) {
-        val projection = syncState.snapshot.toSimklLibraryProjection()
-        _uiState.value = SimklLibraryUiState(
-            items = projection.items,
-            sections = projection.sections,
-            isLoading = syncState.isLoading,
-            hasLoaded = syncState.hasLoaded,
-            errorMessage = syncState.errorMessage,
-        )
+        synchronized(publicationLock) {
+            if (syncState === publishedSyncState || syncState !== SimklSyncRepository.state.value) return
+            val projection = projectionCache.get(syncState)
+            _uiState.value = SimklLibraryUiState(
+                items = projection.items,
+                sections = projection.sections,
+                isLoading = syncState.isLoading,
+                hasLoaded = syncState.hasLoaded,
+                errorMessage = syncState.errorMessage,
+            )
+            publishedSyncState = syncState
+        }
     }
 
     private fun findItem(contentId: String, contentType: String?): LibraryItem? =
@@ -181,12 +191,12 @@ object SimklTrackingLibraryProvider : TrackingLibraryProvider {
     override fun snapshot(): TrackingLibrarySnapshot {
         val state = SimklLibraryRepository.uiState.value
         return TrackingLibrarySnapshot(
-            items = state.items.sortedByDescending(LibraryItem::savedAtEpochMs),
+            items = state.items,
             sections = state.sections,
             tabs = simklLibraryStatusDefinitions.map { definition ->
                 TrackingLibraryTab(
                     key = definition.key,
-                    title = definition.title,
+                    title = definition.localizedTitle(),
                     providerId = TrackingProviderId.SIMKL,
                     kind = if (definition.status == SimklListStatus.PLAN_TO_WATCH) {
                         TrackingLibraryTabKind.WATCHLIST
@@ -206,6 +216,9 @@ object SimklTrackingLibraryProvider : TrackingLibraryProvider {
 
     override fun contains(contentId: String, contentType: String?): Boolean =
         SimklLibraryRepository.isTracked(contentId, contentType)
+
+    override fun membershipLookup(): LibraryMembershipLookup =
+        SimklSyncRepository.state.value.snapshot.libraryMembershipLookup()
 
     override fun find(contentId: String): LibraryItem? =
         SimklLibraryRepository.uiState.value.items.firstOrNull { item ->

@@ -48,16 +48,28 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      - name: Cap Gradle heap for Android build (16 GB runner)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gradle"
+          cat >> "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8 -XX:MaxMetaspaceSize=1g
+          kotlin.daemon.jvmargs=-Xmx4g
+          EOF
+
       - name: Assemble Android (full, debug)
         run: ./gradlew :androidApp:assembleFullDebug -Pnuvio.android.distribution=full --stacktrace
+
+      - name: Stop Gradle daemons between distributions
+        run: ./gradlew --stop
 
       - name: Assemble Android (playstore, debug)
         run: ./gradlew :androidApp:assemblePlaystoreDebug -Pnuvio.android.distribution=playstore --stacktrace
 
   ios:
     name: iOS (compile)
-    runs-on: macos-15
-    timeout-minutes: 60
+    runs-on: xcode-27
+    timeout-minutes: 180
     env:
       NUVIO_IOS_DISTRIBUTION: full
     steps:
@@ -88,10 +100,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Select latest stable Xcode
+      - name: Select Xcode 27.1
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.1'
 
       - name: Fetch Nuvio Engine Apple XCFramework
         uses: ./.github/actions/fetch-nuvio-engine-apple

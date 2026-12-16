@@ -1,64 +1,32 @@
-name: Fetch Nuvio Engine Apple XCFramework
+name: Fetch iOS engine XCFrameworks
 description: >
-  Materialise the Nuvio Engine Apple XCFramework at the path composeApp's
-  build script expects (../nuvio-engine/platform/apple/NuvioEngine.xcframework,
-  i.e. a sibling of the repository checkout).
+  Materialise the Nuvio Engine and Usenet Engine XCFrameworks at the sibling
+  paths composeApp's build script expects. The iOS "full" distribution cinterops
+  against both static libraries and fails at Gradle configuration time when
+  either is absent.
 
-  The iOS "full" distribution cinterops against libCNuvioEngine.a and fails at
-  Gradle configuration time with "Build the local Nuvio Engine Apple
-  XCFramework before compiling iOS Full." when it is absent. Upstream builds
-  that framework from a local nuvio-engine checkout; CI instead downloads the
-  prebuilt release asset published by NuvioMedia/nuvio-engine, which ships the
-  exact xcframework layout the build expects.
-
-  Keep the version in step with the vendored Android AAR
-  (composeApp/libs/lib-nuvio-engine-android-<version>.aar) so both platforms
-  run the same engine.
-
-inputs:
-  version:
-    description: nuvio-engine release version (tag is v<version>).
-    required: false
-    default: "0.1.1"
-  github-token:
-    description: Token used for the release download (avoids anonymous API rate limits).
-    required: false
-    default: ""
+  Versions and checksums live in scripts/prepare-ios-dependencies.sh, so CI and
+  local builds use the same engines.
 
 runs:
   using: composite
   steps:
-    - name: Download and unpack XCFramework
+    - name: Download and unpack XCFrameworks
       shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token || github.token }}
-        ENGINE_VERSION: ${{ inputs.version }}
-      run: |
-        set -euo pipefail
-        workdir="$(mktemp -d)"
-        asset="nuvio-engine-apple-${ENGINE_VERSION}.zip"
-        gh release download "v${ENGINE_VERSION}" \
-          --repo NuvioMedia/nuvio-engine \
-          --pattern "$asset" \
-          --dir "$workdir"
-        unzip -q "$workdir/$asset" -d "$workdir/unpacked"
-
-        target="${GITHUB_WORKSPACE}/../nuvio-engine/platform/apple"
-        mkdir -p "$target"
-        rm -rf "$target/NuvioEngine.xcframework"
-        mv "$workdir/unpacked/nuvio-engine-apple-${ENGINE_VERSION}/NuvioEngine.xcframework" "$target/"
-        rm -rf "$workdir"
+      run: bash ./scripts/prepare-ios-dependencies.sh
 
     - name: Verify XCFramework slices
       shell: bash
       run: |
         set -euo pipefail
-        framework="${GITHUB_WORKSPACE}/../nuvio-engine/platform/apple/NuvioEngine.xcframework"
+        siblings="${GITHUB_WORKSPACE}/.."
         for slice in ios-arm64 ios-arm64_x86_64-simulator; do
-          lib="$framework/$slice/libCNuvioEngine.a"
-          if [ ! -f "$lib" ]; then
-            echo "::error::Missing $lib — the iOS full distribution cannot link the engine."
-            exit 1
-          fi
+          for lib in \
+            "$siblings/nuvio-engine/platform/apple/NuvioEngine.xcframework/$slice/libCNuvioEngine.a" \
+            "$siblings/nuvio-usenet-engine/build/ios/NuvioUsenet.xcframework/$slice/libnuvio_usenet.a"; do
+            if [ ! -f "$lib" ]; then
+              echo "::error::Missing $lib — the iOS full distribution cannot link its engines."
+              exit 1
+            fi
+          done
         done
-        echo "Nuvio Engine XCFramework ready at $framework"

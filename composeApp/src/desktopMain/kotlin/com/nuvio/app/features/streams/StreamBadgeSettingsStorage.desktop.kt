@@ -16,10 +16,20 @@ internal actual object StreamBadgeSettingsStorage {
     private const val streamBadgeRulesKey = "stream_badge_rules"
     private const val showFileSizeBadgesKey = "show_file_size_badges"
     private const val showAddonLogoKey = "show_addon_logo"
+    private const val showInPlayerKey = "show_badges_in_player"
+    private const val playerBadgeSourceKey = "player_badge_source"
+    private const val streamBackgroundModeKey = "stream_background_mode"
     private const val streamBadgePlacementKey = "stream_badge_placement"
     private const val legacyDebridStreamBadgeRulesKey = "debrid_stream_badge_rules"
 
-    private val syncKeys = listOf(streamBadgeRulesKey, showFileSizeBadgesKey, streamBadgePlacementKey)
+    private val syncKeys = listOf(
+        streamBadgeRulesKey,
+        showFileSizeBadgesKey,
+        showInPlayerKey,
+        playerBadgeSourceKey,
+        streamBadgePlacementKey,
+        streamBackgroundModeKey,
+    )
 
     actual fun loadStreamBadgeRules(): String? = loadString(streamBadgeRulesKey)
 
@@ -45,6 +55,24 @@ internal actual object StreamBadgeSettingsStorage {
         saveString(streamBadgePlacementKey, placement)
     }
 
+    actual fun loadShowInPlayer(): Boolean? = loadBoolean(showInPlayerKey)
+
+    actual fun saveShowInPlayer(enabled: Boolean) {
+        saveBoolean(showInPlayerKey, enabled)
+    }
+
+    actual fun loadPlayerBadgeSource(): String? = loadString(playerBadgeSourceKey)
+
+    actual fun savePlayerBadgeSource(source: String) {
+        saveString(playerBadgeSourceKey, source)
+    }
+
+    actual fun loadStreamBackgroundMode(): String? = loadString(streamBackgroundModeKey)
+
+    actual fun saveStreamBackgroundMode(mode: String) {
+        saveString(streamBackgroundModeKey, mode)
+    }
+
     actual fun loadLegacyDebridStreamBadgeRules(): String? =
         DesktopPreferences.getString(
             legacyDebridPreferencesName,
@@ -62,6 +90,9 @@ internal actual object StreamBadgeSettingsStorage {
         loadStreamBadgeRules()?.let { put(streamBadgeRulesKey, encodeSyncString(it)) }
         loadShowFileSizeBadges()?.let { put(showFileSizeBadgesKey, encodeSyncBoolean(it)) }
         loadStreamBadgePlacement()?.let { put(streamBadgePlacementKey, encodeSyncString(it)) }
+        loadShowInPlayer()?.let { put(showInPlayerKey, encodeSyncBoolean(it)) }
+        loadPlayerBadgeSource()?.let { put(playerBadgeSourceKey, encodeSyncString(it)) }
+        loadStreamBackgroundMode()?.let { put(streamBackgroundModeKey, encodeSyncString(it)) }
     }
 
     actual fun replaceFromSyncPayload(payload: JsonObject) {
@@ -70,6 +101,9 @@ internal actual object StreamBadgeSettingsStorage {
         payload.decodeSyncString(streamBadgeRulesKey)?.let(::saveStreamBadgeRules)
         payload.decodeSyncBoolean(showFileSizeBadgesKey)?.let(::saveShowFileSizeBadges)
         payload.decodeSyncString(streamBadgePlacementKey)?.let(::saveStreamBadgePlacement)
+        payload.decodeSyncBoolean(showInPlayerKey)?.let(::saveShowInPlayer)
+        payload.decodeSyncString(playerBadgeSourceKey)?.let(::savePlayerBadgeSource)
+        payload.decodeSyncString(streamBackgroundModeKey)?.let(::saveStreamBackgroundMode)
     }
 
     private fun loadString(key: String): String? =

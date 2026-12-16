@@ -124,6 +124,8 @@ jobs:
           trakt-client-id: ${{ secrets.TRAKT_CLIENT_ID }}
           trakt-client-secret: ${{ secrets.TRAKT_CLIENT_SECRET }}
           trakt-redirect-uri: ${{ secrets.TRAKT_REDIRECT_URI }}
+          tmdb-api-key: ${{ secrets.TMDB_API_KEY }}
+          mdblist-client-id: ${{ secrets.MDBLIST_CLIENT_ID }}
           introdb-api-url: ${{ secrets.INTRODB_API_URL }}
           imdb-ratings-api-base-url: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
           imdb-tapframe-api-base-url: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}

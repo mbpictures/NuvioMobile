@@ -48,7 +48,78 @@ data class IntroDbSegmentsResponse(
     @SerialName("intro") val intro: IntroDbSegment? = null,
     @SerialName("recap") val recap: IntroDbSegment? = null,
     @SerialName("outro") val outro: IntroDbSegment? = null,
+    @SerialName("post_credits") val postCredits: IntroDbSegment? = null,
 )
+
+internal fun IntroDbSegmentsResponse.movieSkipIntervals(): List<SkipInterval> {
+    val credits = outro.movieIntervalOrNull("movie-credits")
+    val scene = postCredits.movieIntervalOrNull("post-credits")
+    // End-credit skipping must stop before the post-credits scene, even if data overlaps.
+    val safeCredits = if (credits != null && scene != null &&
+        scene.startTime < credits.endTime && scene.endTime > credits.startTime
+    ) {
+        credits.copy(endTime = scene.startTime).takeIf { it.endTime > it.startTime }
+    } else credits
+    return listOfNotNull(safeCredits, scene)
+}
+
+private fun IntroDbSegment?.movieIntervalOrNull(type: String): SkipInterval? {
+    if (this == null) return null
+    val start = startSec ?: startMs?.let { it / 1000.0 } ?: return null
+    val end = endSec ?: endMs?.let { it / 1000.0 } ?: return null
+    if (!start.isFinite() || !end.isFinite() || start < 0 || end <= start) return null
+    return SkipInterval(start, end, type, "introdb")
+}
+
+/**
+ * Where the content ends, in percent of the video it plays in, taken from the credits marker.
+ *
+ * Only the marker is read here, never the skip settings: a playback that reached the credits is over
+ * for the tracker as well. A start that is not a real position inside the video is not usable, and a
+ * null lets the caller fall back to the percentage the user set.
+ */
+internal fun List<SkipInterval>.contentEndPercent(durationMs: Long): Double? =
+    contentEndPercentAt(creditsStartSeconds(), durationMs)
+
+/** Where the credits start, in seconds, or null when no segment marks the end of the content. */
+internal fun List<SkipInterval>.creditsStartSeconds(): Double? =
+    filter { interval -> interval.type in ContentEndSegmentTypes }
+        .minOfOrNull { interval -> interval.startTime }
+
+internal fun contentEndPercentAt(creditsStartSeconds: Double?, durationMs: Long): Double? {
+    if (durationMs <= 0L) return null
+    if (creditsStartSeconds == null) return null
+    if (!creditsStartSeconds.isFinite() || creditsStartSeconds <= 0.0) return null
+    val creditsStartMs = creditsStartSeconds * 1_000.0
+    if (creditsStartMs >= durationMs) return null
+    return creditsStartMs / durationMs.toDouble() * 100.0
+}
+
+/**
+ * How early the content end marker is read, in seconds.
+ *
+ * The margin is a fixed number of seconds and not a share of the runtime: one percent of the runtime
+ * read a 20 minute episode 13 seconds early and a two hour film over a minute early, which is the
+ * credits pointed at too soon on the long ones.
+ */
+internal const val ContentEndToleranceSeconds = 5.0
+
+/**
+ * The marker read [ContentEndToleranceSeconds] early, as a percentage of the same duration.
+ *
+ * A margin that reaches past the start of the video is read as the start, and what cannot be a
+ * completion point from there is refused by the caller and its own bar, not here.
+ */
+internal fun Double?.contentEndWithTolerance(durationMs: Long): Double? {
+    if (this == null) return null
+    if (durationMs <= 0L) return null
+    val tolerancePercent = ContentEndToleranceSeconds * 1_000.0 / durationMs.toDouble() * 100.0
+    return (this - tolerancePercent).coerceAtLeast(0.0)
+}
+
+/** Segment types that mark where the content ends: the series outro and the film credits. */
+internal val ContentEndSegmentTypes: Set<String> =
+    PlayerNextEpisodeRules.OUTRO_SEGMENT_TYPES + setOf("movie-credits")
 
 @Serializable
 data class IntroDbSegment(
@@ -116,16 +187,6 @@ data class AniSkipInterval(
     @SerialName("endTime") val endTime: Double,
 )
 
-// --- ARM API response models ---
-
-@Serializable
-data class ArmEntry(
-    @SerialName("myanimelist") val myanimelist: Int? = null,
-    @SerialName("anilist") val anilist: Int? = null,
-    @SerialName("kitsu") val kitsu: Int? = null,
-    @SerialName("imdb") val imdb: String? = null,
-)
-
 // --- Anime-Skip GraphQL API response models ---
 
 @Serializable
@@ -148,6 +209,7 @@ data class AnimeSkipShow(
 data class AnimeSkipEpisode(
     @SerialName("season") val season: String? = null,
     @SerialName("number") val number: String? = null,
+    @SerialName("baseDuration") val baseDuration: Double? = null,
     @SerialName("timestamps") val timestamps: List<AnimeSkipTimestamp>? = null,
 )
 

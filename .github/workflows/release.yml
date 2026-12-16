@@ -97,6 +97,8 @@ jobs:
           trakt-client-id: ${{ secrets.TRAKT_CLIENT_ID }}
           trakt-client-secret: ${{ secrets.TRAKT_CLIENT_SECRET }}
           trakt-redirect-uri: ${{ secrets.TRAKT_REDIRECT_URI }}
+          tmdb-api-key: ${{ secrets.TMDB_API_KEY }}
+          mdblist-client-id: ${{ secrets.MDBLIST_CLIENT_ID }}
           introdb-api-url: ${{ secrets.INTRODB_API_URL }}
           imdb-ratings-api-base-url: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
           imdb-tapframe-api-base-url: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}
@@ -201,9 +203,9 @@ jobs:
 
   ios:
     name: iOS release
-    runs-on: macos-15
+    runs-on: xcode-27
     needs: prepare
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       NUVIO_IOS_DISTRIBUTION: full
     steps:
@@ -222,10 +224,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Select latest stable Xcode
+      - name: Select Xcode 27.1
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.1'
 
       - name: Fetch Nuvio Engine Apple XCFramework
         uses: ./.github/actions/fetch-nuvio-engine-apple
@@ -241,6 +243,8 @@ jobs:
           trakt-client-id: ${{ secrets.TRAKT_CLIENT_ID }}
           trakt-client-secret: ${{ secrets.TRAKT_CLIENT_SECRET }}
           trakt-redirect-uri: ${{ secrets.TRAKT_REDIRECT_URI }}
+          tmdb-api-key: ${{ secrets.TMDB_API_KEY }}
+          mdblist-client-id: ${{ secrets.MDBLIST_CLIENT_ID }}
           introdb-api-url: ${{ secrets.INTRODB_API_URL }}
           imdb-ratings-api-base-url: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
           imdb-tapframe-api-base-url: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}
@@ -366,6 +370,8 @@ jobs:
           trakt-client-id: ${{ secrets.TRAKT_CLIENT_ID }}
           trakt-client-secret: ${{ secrets.TRAKT_CLIENT_SECRET }}
           trakt-redirect-uri: ${{ secrets.TRAKT_REDIRECT_URI }}
+          tmdb-api-key: ${{ secrets.TMDB_API_KEY }}
+          mdblist-client-id: ${{ secrets.MDBLIST_CLIENT_ID }}
           introdb-api-url: ${{ secrets.INTRODB_API_URL }}
           imdb-ratings-api-base-url: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
           imdb-tapframe-api-base-url: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}
@@ -449,6 +455,8 @@ jobs:
           trakt-client-id: ${{ secrets.TRAKT_CLIENT_ID }}
           trakt-client-secret: ${{ secrets.TRAKT_CLIENT_SECRET }}
           trakt-redirect-uri: ${{ secrets.TRAKT_REDIRECT_URI }}
+          tmdb-api-key: ${{ secrets.TMDB_API_KEY }}
+          mdblist-client-id: ${{ secrets.MDBLIST_CLIENT_ID }}
           introdb-api-url: ${{ secrets.INTRODB_API_URL }}
           imdb-ratings-api-base-url: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
           imdb-tapframe-api-base-url: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}
@@ -525,6 +533,8 @@ jobs:
           trakt-client-id: ${{ secrets.TRAKT_CLIENT_ID }}
           trakt-client-secret: ${{ secrets.TRAKT_CLIENT_SECRET }}
           trakt-redirect-uri: ${{ secrets.TRAKT_REDIRECT_URI }}
+          tmdb-api-key: ${{ secrets.TMDB_API_KEY }}
+          mdblist-client-id: ${{ secrets.MDBLIST_CLIENT_ID }}
           introdb-api-url: ${{ secrets.INTRODB_API_URL }}
           imdb-ratings-api-base-url: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
           imdb-tapframe-api-base-url: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}
@@ -569,10 +579,10 @@ jobs:
 
   ios-testflight:
     name: iOS TestFlight upload
-    runs-on: macos-15
+    runs-on: xcode-27
     needs: [prepare, ios]
     if: needs.prepare.outputs.testflight_enabled == 'true'
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       NUVIO_IOS_DISTRIBUTION: full
       ARCHIVE_PATH: build/Nuvio-AppStore.xcarchive
@@ -593,10 +603,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Select latest stable Xcode
+      - name: Select Xcode 27.1
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.1'
 
       - name: Fetch Nuvio Engine Apple XCFramework
         uses: ./.github/actions/fetch-nuvio-engine-apple
@@ -612,6 +622,8 @@ jobs:
           trakt-client-id: ${{ secrets.TRAKT_CLIENT_ID }}
           trakt-client-secret: ${{ secrets.TRAKT_CLIENT_SECRET }}
           trakt-redirect-uri: ${{ secrets.TRAKT_REDIRECT_URI }}
+          tmdb-api-key: ${{ secrets.TMDB_API_KEY }}
+          mdblist-client-id: ${{ secrets.MDBLIST_CLIENT_ID }}
           introdb-api-url: ${{ secrets.INTRODB_API_URL }}
           imdb-ratings-api-base-url: ${{ secrets.IMDB_RATINGS_API_BASE_URL }}
           imdb-tapframe-api-base-url: ${{ secrets.IMDB_TAPFRAME_API_BASE_URL }}

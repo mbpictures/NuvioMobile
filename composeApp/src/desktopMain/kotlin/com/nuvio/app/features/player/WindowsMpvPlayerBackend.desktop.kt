@@ -105,6 +105,8 @@ internal object WindowsMpvPlayerBackend : DesktopPlaybackBackend {
                     override fun setPlaybackSpeed(speed: Float) = sess.setSpeed(speed)
                     override fun getAudioTracks(): List<AudioTrack> = sess.audioTracks()
                     override fun getSubtitleTracks(): List<SubtitleTrack> = sess.subtitleTracks()
+                    override fun applyAudioLanguagePreferences(languages: List<String>) =
+                        sess.applyAudioLanguagePreferences(languages)
                     override fun selectAudioTrack(index: Int) = sess.selectAudioTrack(index)
                     override fun selectSubtitleTrack(index: Int) = sess.selectSubtitleTrack(index)
                     override fun setSubtitleUri(url: String) = sess.addExternalSubtitle(url)
@@ -113,6 +115,8 @@ internal object WindowsMpvPlayerBackend : DesktopPlaybackBackend {
                         sess.clearExternalSubtitleAndSelect(trackIndex)
                     override fun applySubtitleStyle(style: SubtitleStyleState) = sess.applySubtitleStyle(style)
                     override fun setSubtitleDelayMs(delayMs: Int) = sess.setSubtitleDelayMs(delayMs)
+                    override suspend fun getMediaInfo(): PlayerMediaInfo = sess.mediaInfo()
+                    override suspend fun getChapters(): List<PlayerChapter> = sess.chapters()
                 }
             }
         }
@@ -377,6 +381,16 @@ internal class MpvSession(
     fun subtitleTracks(): List<SubtitleTrack> = tracks()
         .filter { it.type == "sub" }
         .mapIndexed { i, t -> t.toSubtitle(i) }
+
+    fun applyAudioLanguagePreferences(languages: List<String>) {
+        mpv.mpv_set_property_string(handle, "alang", languages.joinToString(","))
+        propertyString("aid")?.toLongOrNull()?.let { mpv.mpv_set_property_string(handle, "aid", it.toString()) }
+        mpv.mpv_set_property_string(handle, "aid", "auto")
+    }
+
+    fun mediaInfo(): PlayerMediaInfo = mpvMediaInfo(::propertyString)
+
+    fun chapters(): List<PlayerChapter> = mpvChapters(::propertyString)
 
     fun selectAudioTrack(index: Int) {
         val list = audioTracks()

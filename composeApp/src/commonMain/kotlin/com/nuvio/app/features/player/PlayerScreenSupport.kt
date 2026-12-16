@@ -65,13 +65,6 @@ internal enum class PlayerSideGesture {
     Volume,
 }
 
-internal data class PlayerSystemGestureEdges(
-    val leftPx: Float = 0f,
-    val rightPx: Float = 0f,
-    val topPx: Float = 0f,
-    val bottomPx: Float = 0f,
-)
-
 internal enum class PlayerSeekDirection {
     Backward,
     Forward,

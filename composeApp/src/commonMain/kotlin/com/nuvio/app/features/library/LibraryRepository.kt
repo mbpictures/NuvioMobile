@@ -4,15 +4,20 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
+import com.nuvio.app.features.addons.ADDON_LIBRARY_RESOURCE
+import com.nuvio.app.features.addons.AddonEventDispatcher
+import com.nuvio.app.features.addons.AddonLibraryAction
 import com.nuvio.app.features.library.sync.LibrarySyncAdapter
 import com.nuvio.app.features.library.sync.SupabaseLibrarySyncAdapter
 import com.nuvio.app.features.library.sync.consumeCursorPages
 import com.nuvio.app.features.library.sync.libraryDeltaPageSize
 import com.nuvio.app.features.library.sync.librarySnapshotPageSize
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.core.poster.CustomPosterUrlRepository
+import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.tracking.TrackingLibraryProvider
 import com.nuvio.app.features.tracking.TrackingLibraryTab
-import com.nuvio.app.features.tracking.TrackingLibraryTabKind
+import com.nuvio.app.features.tracking.TrackingListStatus
 import com.nuvio.app.features.tracking.TrackingMembershipApplyResult
 import com.nuvio.app.features.tracking.TrackingMembershipResolution
 import com.nuvio.app.features.tracking.TrackingProviderId
@@ -22,6 +27,8 @@ import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.supportsContentType
 import com.nuvio.app.features.tracking.effectiveLibrarySourceMode as resolveEffectiveLibrarySourceMode
 import com.nuvio.app.features.tracking.providerId
+import com.nuvio.app.features.watched.WatchedRepository
+import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -32,6 +39,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,8 +49,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import nuvio.composeapp.generated.resources.Res
-import nuvio.composeapp.generated.resources.library_local_tab_title
-import nuvio.composeapp.generated.resources.library_other
+import nuvio.composeapp.generated.resources.library_server_title_unsupported
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
 
@@ -56,6 +63,8 @@ object LibraryRepository {
     val uiState: StateFlow<LibraryUiState> = _uiState.asStateFlow()
 
     private val localState = LibraryLocalState()
+    private val _localSnapshots = MutableStateFlow(localState.snapshot())
+    internal val localSnapshots: StateFlow<LibraryLocalSnapshot> = _localSnapshots.asStateFlow()
     private val loadLock = SynchronizedObject()
     private val nuvioSyncMutex = Mutex()
     private val persistenceLock = SynchronizedObject()
@@ -98,6 +107,15 @@ object LibraryRepository {
                 }
             }
         }
+        syncScope.launch {
+            kotlinx.coroutines.flow.combine(
+                CustomPosterUrlRepository.pattern,
+                CustomPosterUrlRepository.enabledScreens
+            ) { _, _ -> Unit }
+                .distinctUntilChanged()
+                .drop(1)
+                .collectLatest { publish() }
+        }
     }
 
     fun ensureLoaded() {
@@ -130,6 +148,7 @@ object LibraryRepository {
         transition.detachedPushJob?.cancel()
         TrackingProviderRegistry.libraryProviders().forEach(TrackingLibraryProvider::clearLocalState)
         _uiState.value = LibraryUiState()
+        _localSnapshots.value = localState.snapshot()
     }
 
     internal fun runAccountStorageWipe(wipeStorage: () -> Unit) {
@@ -180,6 +199,7 @@ object LibraryRepository {
             deltaInitialized = storedPayload.deltaInitialized,
             pendingUpsertKeys = storedPayload.pendingUpsertKeys,
             pendingDeleteKeys = storedPayload.pendingDeleteKeys,
+            snapshotVersion = storedPayload.snapshotVersion,
         ) != null
     }
 
@@ -191,7 +211,6 @@ object LibraryRepository {
             log.d { "Skipping library pull for inactive profile $profileId" }
             return
         }
-        var serializedOperationToken: LibraryProfileToken? = null
 
         activeLibraryProvider()?.let { provider ->
             refreshLibraryProvider(
@@ -206,11 +225,10 @@ object LibraryRepository {
 
         nuvioSyncMutex.withLock {
             val serializedToken = activeOperationToken(profileId) ?: return@withLock
-            serializedOperationToken = serializedToken
             val pullSnapshot = localState.markPullStarted(serializedToken) ?: return@withLock
 
             try {
-                if (!pullSnapshot.deltaInitialized) {
+                if (pullSnapshot.needsSnapshot) {
                     val cursorBeforeSnapshot = syncAdapter.getDeltaCursor(profileId)
                     val serverItems = syncAdapter.pullSnapshot(
                         profileId = profileId,
@@ -236,11 +254,6 @@ object LibraryRepository {
             } catch (error: Throwable) {
                 log.e(error) { "Failed to pull library from server" }
             }
-        }
-        val completedToken = serializedOperationToken ?: operationToken
-        val pendingSnapshot = localState.snapshot()
-        if (pendingSnapshot.token == completedToken && isActiveOperation(completedToken)) {
-            pushToServer(pendingSnapshot, delayMs = 0L)
         }
     }
 
@@ -290,10 +303,18 @@ object LibraryRepository {
     suspend fun toggleSaved(
         item: LibraryItem,
         confirmedRemovalProviders: Set<TrackingProviderId> = emptySet(),
+    ): TrackingMembershipApplyResult = withAddonLibraryEvent(item.id, item.type) {
+        toggleSavedInternal(item, confirmedRemovalProviders)
+    }
+
+    private suspend fun toggleSavedInternal(
+        item: LibraryItem,
+        confirmedRemovalProviders: Set<TrackingProviderId>,
     ): TrackingMembershipApplyResult {
         ensureLoaded()
 
         activeLibraryProvider()?.let { provider ->
+            if (item.isServerItem) throw IllegalStateException(getString(Res.string.library_server_title_unsupported))
             val providerMembership = provider.membership(item)
             val desiredMembership = provider.toggledDefaultMembership(providerMembership)
             log.i {
@@ -312,15 +333,10 @@ object LibraryRepository {
         return toggleLocalSavedInternal(item)
     }
 
-    fun toggleLocalSaved(item: LibraryItem) {
-        ensureLoaded()
-        toggleLocalSavedInternal(item)
-    }
-
     private fun toggleLocalSavedInternal(item: LibraryItem): TrackingMembershipApplyResult {
-        val result = localState.toggle(
-            item.copy(savedAtEpochMs = LibraryClock.nowEpochMs()),
-        )
+        val savedItem = item.copy(savedAtEpochMs = LibraryClock.nowEpochMs(), statusUpdatedAt = 0L)
+        val initialStatus = initialStatus(savedItem)
+        val result = localState.toggle(savedItem.copy(status = initialStatus))
         if (result.isSaved) {
             log.i {
                 "Saving local library item item=${item.id} type=${item.type} " +
@@ -335,8 +351,16 @@ object LibraryRepository {
         persist(result.snapshot)
         publish()
         pushToServer(result.snapshot)
-        return TrackingMembershipApplyResult()
+        return TrackingMembershipApplyResult(addedStatus = initialStatus.takeIf { result.isSaved })
     }
+
+    private fun initialStatus(item: LibraryItem): TrackingListStatus =
+        LibraryStatusRules.initialStatus(
+            item = item,
+            progress = WatchProgressRepository.uiState.value.entries,
+            watched = WatchedRepository.uiState.value.items,
+            fullyWatchedSeriesKeys = WatchedRepository.fullyWatchedSeriesKeys.value,
+        )
 
     fun save(item: LibraryItem) {
         ensureLoaded()
@@ -351,8 +375,12 @@ object LibraryRepository {
 
     fun remove(id: String) {
         ensureLoaded()
+        val removedType = if (AddonEventDispatcher.hasEnabledAddonFor(ADDON_LIBRARY_RESOURCE)) savedItem(id)?.type else null
         val result = localState.removeById(id)
         if (result.affectedCount > 0) {
+            removedType?.let { type ->
+                AddonEventDispatcher.library(type = type, id = id, action = AddonLibraryAction.LIBRARY_REMOVE)
+            }
             log.i {
                 "Removing local library item id=$id profile=${result.snapshot.token.profileId} " +
                     "removed=${result.affectedCount}"
@@ -388,6 +416,15 @@ object LibraryRepository {
         }
     }
 
+    fun membershipLookup(): LibraryMembershipLookup {
+        ensureLoaded()
+
+        activeLibraryProvider()?.let { provider -> return provider.membershipLookup() }
+
+        val keys = localState.keys()
+        return LibraryMembershipLookup { itemId, itemType -> libraryItemKey(itemId, itemType) in keys }
+    }
+
     fun savedItem(id: String): LibraryItem? {
         ensureLoaded()
 
@@ -400,29 +437,63 @@ object LibraryRepository {
         libraryTabsWithLocal(
             TrackingProviderRegistry.connectedLibraryProviders()
                 .flatMap { provider -> provider.snapshot().tabs },
-        ).filter { tab -> item == null || tab.supportsContentType(item.type) }
+        ).filter { tab ->
+            item == null || (tab.supportsContentType(item.type) && (!item.isServerItem || tab.providerId == null))
+        }
+
+    internal fun listManagementContext(): LibraryManagementContext? {
+        val source = effectiveLibrarySourceMode()
+        val provider = activeLibraryProvider(source) ?: return null
+        if (provider.listManager == null) return null
+        val account = TrackingProviderRegistry.authProvider(provider.providerId) ?: return null
+        return LibraryManagementContext(ProfileRepository.activeProfileId, source, account.accountGeneration)
+    }
+
+    internal fun listManager(context: LibraryManagementContext): com.nuvio.app.features.tracking.TrackingListManager {
+        check(context == listManagementContext()) { "Library account changed" }
+        return requireNotNull(activeLibraryProvider(context.source)?.listManager)
+    }
 
     suspend fun getMembershipSnapshot(item: LibraryItem): Map<String, Boolean> {
         ensureLoaded()
-        val inLocal = localState.contains(item.id, item.type)
+        val localStatus = localState.find(item.id, item.type)?.effectiveStatus
         val memberships = linkedMapOf<String, Boolean>()
-        TrackingProviderRegistry.connectedLibraryProviders().forEach { provider ->
-            memberships += provider.membership(item)
+        if (!item.isServerItem) {
+            TrackingProviderRegistry.connectedLibraryProviders().forEach { provider ->
+                memberships += provider.membership(item)
+            }
         }
-        return libraryMembershipWithLocal(inLocal = inLocal, providerMembership = memberships)
+        return libraryMembershipWithLocal(localStatus = localStatus, providerMembership = memberships)
     }
 
     suspend fun applyMembershipChanges(
         item: LibraryItem,
         desiredMembership: Map<String, Boolean>,
         confirmedRemovalProviders: Set<TrackingProviderId> = emptySet(),
-    ): TrackingMembershipApplyResult = applyMembershipChanges(
-        item = item,
-        desiredMembership = desiredMembership,
-        confirmedRemovalProviders = confirmedRemovalProviders,
-        targetProviderIds = null,
-        updateLocal = true,
-    )
+    ): TrackingMembershipApplyResult = withAddonLibraryEvent(item.id, item.type) {
+        applyMembershipChanges(
+            item = item,
+            desiredMembership = desiredMembership,
+            confirmedRemovalProviders = confirmedRemovalProviders,
+            targetProviderIds = null,
+            updateLocal = true,
+        )
+    }
+
+    private inline fun <T> withAddonLibraryEvent(id: String, type: String, mutation: () -> T): T {
+        if (!AddonEventDispatcher.hasEnabledAddonFor(ADDON_LIBRARY_RESOURCE)) return mutation()
+        val wasSaved = isSaved(id, type)
+        val result = mutation()
+        val isSavedNow = isSaved(id, type)
+        if (wasSaved != isSavedNow) {
+            AddonEventDispatcher.library(
+                type = type,
+                id = id,
+                action = if (isSavedNow) AddonLibraryAction.LIBRARY_ADD else AddonLibraryAction.LIBRARY_REMOVE,
+            )
+        }
+        return result
+    }
 
     private suspend fun applyMembershipChanges(
         item: LibraryItem,
@@ -432,10 +503,10 @@ object LibraryRepository {
         updateLocal: Boolean,
     ): TrackingMembershipApplyResult {
         ensureLoaded()
-        val localDesired = desiredMembership[LOCAL_LIBRARY_LIST_KEY] == true
-        val currentlyInLocal = localState.contains(item.id, item.type)
+        val localDesired = selectedLocalLibraryStatus(desiredMembership)
+        val currentLocalStatus = localState.find(item.id, item.type)?.effectiveStatus
         val profileId = localState.snapshot().token.profileId
-        val providerChanges = TrackingProviderRegistry.connectedLibraryProviders()
+        val requestedChanges = TrackingProviderRegistry.connectedLibraryProviders()
             .filter { provider -> targetProviderIds == null || provider.providerId in targetProviderIds }
             .mapNotNull { provider ->
                 val providerListKeys = provider.snapshot().tabs.mapTo(mutableSetOf(), TrackingLibraryTab::key)
@@ -444,13 +515,17 @@ object LibraryRepository {
                     provider to membership
                 }
             }
+        if (item.isServerItem && requestedChanges.any { (_, membership) -> membership.values.any { it } }) {
+            throw IllegalStateException(getString(Res.string.library_server_title_unsupported))
+        }
+        val providerChanges = if (item.isServerItem) emptyList() else requestedChanges
         val requiredConfirmations = providerChanges.mapNotNull { (provider, providerMembership) ->
             provider.membershipRemovalConfirmation(item, providerMembership)
                 ?.takeUnless { confirmation -> confirmation.providerId in confirmedRemovalProviders }
         }
         log.i {
             "Applying library membership item=${item.id} type=${item.type} profile=$profileId " +
-                "localDesired=$localDesired currentlyInLocal=$currentlyInLocal " +
+                "localDesired=$localDesired currentLocal=$currentLocalStatus " +
                 "connectedProviders=${TrackingProviderRegistry.connectedProviderIdsSnapshot()}"
         }
         if (requiredConfirmations.isNotEmpty()) {
@@ -458,12 +533,8 @@ object LibraryRepository {
                 requiredRemovalConfirmations = requiredConfirmations,
             )
         }
-        if (updateLocal && localDesired != currentlyInLocal) {
-            if (localDesired) {
-                save(item)
-            } else {
-                remove(item.id, item.type)
-            }
+        if (updateLocal && desiredMembership.keys.any(::isLocalLibraryStatusKey) && localDesired != currentLocalStatus) {
+            applyLocalStatus(item, localDesired)
         }
 
         var firstFailure: Throwable? = null
@@ -488,16 +559,62 @@ object LibraryRepository {
         return TrackingMembershipApplyResult(resolutions = resolutions)
     }
 
+    private fun applyLocalStatus(item: LibraryItem, status: TrackingListStatus?) {
+        val existing = localState.find(item.id, item.type)
+        when {
+            status == null -> remove(item.id, item.type)
+            existing == null -> save(item.copy(status = status, statusUpdatedAt = 0L))
+            else -> applyStatusChanges(
+                listOf(
+                    LibraryStatusChange(
+                        contentId = existing.id,
+                        contentType = existing.type,
+                        status = status,
+                        statusUpdatedAt = maxOf(LibraryClock.nowEpochMs(), existing.statusUpdatedAt + 1L),
+                    ),
+                ),
+            )
+        }
+    }
+
+    internal fun applyAutomaticStatusChanges(token: LibraryProfileToken, changes: Collection<LibraryStatusChange>) {
+        applyStatusChanges(changes, token)
+    }
+
+    private fun applyStatusChanges(
+        changes: Collection<LibraryStatusChange>,
+        token: LibraryProfileToken? = null,
+    ): Boolean {
+        val result = localState.setStatuses(changes, token)
+        if (result.affectedCount == 0) return false
+        log.i {
+            "Updating local library statuses count=${result.affectedCount} profile=${result.snapshot.token.profileId}"
+        }
+        persist(result.snapshot)
+        publish()
+        pushToServer(result.snapshot)
+        return true
+    }
+
     suspend fun removeFromList(
         item: LibraryItem,
         listKey: String,
         confirmedRemovalProviders: Set<TrackingProviderId> = emptySet(),
+    ): TrackingMembershipApplyResult = withAddonLibraryEvent(item.id, item.type) {
+        removeFromListInternal(item, listKey, confirmedRemovalProviders)
+    }
+
+    private suspend fun removeFromListInternal(
+        item: LibraryItem,
+        listKey: String,
+        confirmedRemovalProviders: Set<TrackingProviderId>,
     ): TrackingMembershipApplyResult {
         ensureLoaded()
         val targetProvider = TrackingProviderRegistry.connectedLibraryProviders()
             .firstOrNull { provider -> provider.snapshot().tabs.any { tab -> tab.key == listKey } }
-        val currentMembership = if (listKey == LOCAL_LIBRARY_LIST_KEY) {
-            mapOf(LOCAL_LIBRARY_LIST_KEY to localState.contains(item.id, item.type))
+        val isLocalList = isLocalLibraryStatusKey(listKey)
+        val currentMembership = if (isLocalList) {
+            localLibraryMembership(localState.find(item.id, item.type)?.effectiveStatus)
         } else {
             targetProvider?.membership(item).orEmpty()
         }
@@ -510,7 +627,7 @@ object LibraryRepository {
             desiredMembership = desiredMembership,
             confirmedRemovalProviders = confirmedRemovalProviders,
             targetProviderIds = targetProvider?.let { provider -> setOf(provider.providerId) }.orEmpty(),
-            updateLocal = listKey == LOCAL_LIBRARY_LIST_KEY,
+            updateLocal = isLocalList,
         )
     }
 
@@ -551,9 +668,9 @@ object LibraryRepository {
                     }
                     val upsertItems = snapshot.pendingUpsertKeys.mapNotNull { key ->
                         itemsByKey[libraryItemKey(key.contentId, key.contentType)]
-                    }
+                    }.filterNot { ServerItemRef.isServerId(it.id) }
                     syncAdapter.pushItems(profileId, upsertItems)
-                    syncAdapter.deleteItems(profileId, snapshot.pendingDeleteKeys)
+                    syncAdapter.deleteItems(profileId, snapshot.pendingDeleteKeys.filterNot { ServerItemRef.isServerId(it.contentId) })
                     localState.markPushCompleted(snapshot)?.let(::persist)
                     log.i {
                         "Library delta push completed profile=$profileId " +
@@ -581,6 +698,9 @@ object LibraryRepository {
 
     private fun publish() {
         val localSnapshot = localState.snapshot()
+        localState.runIfCurrent(localSnapshot) {
+            _localSnapshots.value = localSnapshot
+        }
         val sourceMode = effectiveLibrarySourceMode()
         activeLibraryProvider(sourceMode)?.let { provider ->
             val providerSnapshot = provider.snapshot()
@@ -600,16 +720,7 @@ object LibraryRepository {
 
         val items = localSnapshot.items
             .sortedByDescending { it.savedAtEpochMs }
-        val sections = items
-            .groupBy { it.type }
-            .map { (type, typeItems) ->
-                LibrarySection(
-                    type = type,
-                    displayTitle = type.toLibraryDisplayTitle(),
-                    items = typeItems.sortedByDescending { it.savedAtEpochMs },
-                )
-            }
-            .sortedBy { it.displayTitle }
+        val sections = localLibraryStatusSections(items)
 
         val newUiState = LibraryUiState(
             sourceMode = LibrarySourceMode.LOCAL,
@@ -688,29 +799,17 @@ object LibraryRepository {
         sourceMode.providerId?.let(TrackingProviderRegistry::libraryProvider)
 }
 
-internal const val LOCAL_LIBRARY_LIST_KEY = "local"
-private const val DEFAULT_LOCAL_LIBRARY_TAB_TITLE = "Nuvio Library"
-private const val DEFAULT_LIBRARY_OTHER_TITLE = "Other"
-
-internal fun localLibraryListTab(): TrackingLibraryTab =
-    TrackingLibraryTab(
-        key = LOCAL_LIBRARY_LIST_KEY,
-        title = localizedStringOrDefault(
-            resource = Res.string.library_local_tab_title,
-            fallback = DEFAULT_LOCAL_LIBRARY_TAB_TITLE,
-        ),
-        providerId = null,
-        kind = TrackingLibraryTabKind.WATCHLIST,
-    )
+private val LibraryItem.isServerItem: Boolean
+    get() = ServerItemRef.isServerId(id)
 
 internal fun libraryTabsWithLocal(providerTabs: List<TrackingLibraryTab>): List<TrackingLibraryTab> =
-    listOf(localLibraryListTab()) + providerTabs
+    localLibraryStatusTabs() + providerTabs
 
 internal fun libraryMembershipWithLocal(
-    inLocal: Boolean,
+    localStatus: TrackingListStatus?,
     providerMembership: Map<String, Boolean> = emptyMap(),
 ): Map<String, Boolean> =
-    linkedMapOf<String, Boolean>(LOCAL_LIBRARY_LIST_KEY to inLocal).apply {
+    LinkedHashMap(localLibraryMembership(localStatus)).apply {
         putAll(providerMembership)
     }
 
@@ -722,25 +821,6 @@ internal fun libraryMembershipWithRemovedList(
         this[listKey] = false
     }
 
-internal fun String.toLibraryDisplayTitle(): String {
-    val normalized = trim()
-    if (normalized.isBlank()) return localizedLibraryOtherTitle()
-
-    return normalized
-        .split('-', '_', ' ')
-        .filter { it.isNotBlank() }
-        .joinToString(" ") { token ->
-            token.lowercase().replaceFirstChar { char -> char.uppercase() }
-        }
-        .ifBlank { localizedLibraryOtherTitle() }
-}
-
-private fun localizedLibraryOtherTitle(): String =
-    localizedStringOrDefault(
-        resource = Res.string.library_other,
-        fallback = DEFAULT_LIBRARY_OTHER_TITLE,
-    )
-
-private fun localizedStringOrDefault(resource: StringResource, fallback: String): String =
+internal fun localizedStringOrDefault(resource: StringResource, fallback: String): String =
     runCatching { runBlocking { getString(resource) } }
         .getOrDefault(fallback)

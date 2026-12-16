@@ -1,12 +1,21 @@
 package com.nuvio.app.features.mdblist
 
+import com.nuvio.app.features.profiles.ProfileRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 
 object MdbListSettingsRepository {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _uiState = MutableStateFlow(MdbListSettings())
-    val uiState: StateFlow<MdbListSettings> = _uiState.asStateFlow()
+    val uiState: StateFlow<MdbListSettings> = combine(_uiState, MdbListTracker.auth.state) { settings, auth ->
+        settings.withAccount(auth, ProfileRepository.activeProfileId)
+    }.stateIn(scope, SharingStarted.Eagerly, MdbListSettings())
 
     private var hasLoaded = false
 
@@ -20,8 +29,11 @@ object MdbListSettingsRepository {
     private var useLetterboxd = true
     private var useAudience = true
     private var useMal = true
+    private var showOnHero = false
+    private var ratingOrder: List<String> = MdbListMetadataService.PROVIDER_PRIORITY_ORDER
 
     fun ensureLoaded() {
+        MdbListTracker.ensureLoaded()
         if (hasLoaded) return
         loadFromDisk()
     }
@@ -32,12 +44,11 @@ object MdbListSettingsRepository {
 
     fun snapshot(): MdbListSettings {
         ensureLoaded()
-        return _uiState.value
+        return _uiState.value.withAccount(MdbListTracker.auth.state.value, ProfileRepository.activeProfileId)
     }
 
     fun setEnabled(value: Boolean) {
         ensureLoaded()
-        if (value && apiKey.isBlank()) return
         if (enabled == value) return
         enabled = value
         publish()
@@ -49,13 +60,42 @@ object MdbListSettingsRepository {
         val normalized = value.trim()
         if (apiKey == normalized) return
         apiKey = normalized
-        if (apiKey.isBlank()) {
-            enabled = false
-            MdbListSettingsStorage.saveEnabled(false)
-        }
         publish()
         MdbListSettingsStorage.saveApiKey(normalized)
         MdbListMetadataService.clearCache()
+    }
+
+    fun setShowOnHero(value: Boolean) {
+        ensureLoaded()
+        if (showOnHero == value) return
+        showOnHero = value
+        publish()
+        MdbListSettingsStorage.saveShowOnHero(value)
+    }
+
+    fun setRatingOrder(order: List<String>) {
+        ensureLoaded()
+        val normalized = normalizeMdbListRatingOrder(order)
+        if (ratingOrder == normalized) return
+        ratingOrder = normalized
+        publish()
+        MdbListSettingsStorage.saveRatingOrder(formatMdbListRatingOrder(normalized))
+    }
+
+    fun moveRatingProvider(fromProviderId: String, toProviderId: String): Boolean {
+        ensureLoaded()
+        if (fromProviderId == toProviderId) return false
+        val current = normalizeMdbListRatingOrder(ratingOrder)
+        val fromIndex = current.indexOf(fromProviderId)
+        val toIndex = current.indexOf(toProviderId)
+        if (fromIndex < 0 || toIndex < 0 || fromIndex == toIndex) return false
+        val reordered = current.toMutableList().apply {
+            add(toIndex, removeAt(fromIndex))
+        }
+        ratingOrder = reordered
+        publish()
+        MdbListSettingsStorage.saveRatingOrder(formatMdbListRatingOrder(reordered))
+        return true
     }
 
     fun setProviderEnabled(providerId: String, value: Boolean) {
@@ -96,13 +136,12 @@ object MdbListSettingsRepository {
             else -> return
         }
         publish()
-        MdbListMetadataService.clearCache()
     }
 
     private fun loadFromDisk() {
         hasLoaded = true
         apiKey = MdbListSettingsStorage.loadApiKey().orEmpty().trim()
-        enabled = (MdbListSettingsStorage.loadEnabled() ?: false) && apiKey.isNotBlank()
+        enabled = MdbListSettingsStorage.loadEnabled() ?: false
         useImdb = MdbListSettingsStorage.loadUseImdb() ?: true
         useTmdb = MdbListSettingsStorage.loadUseTmdb() ?: true
         useTomatoes = MdbListSettingsStorage.loadUseTomatoes() ?: true
@@ -111,6 +150,8 @@ object MdbListSettingsRepository {
         useLetterboxd = MdbListSettingsStorage.loadUseLetterboxd() ?: true
         useAudience = MdbListSettingsStorage.loadUseAudience() ?: true
         useMal = MdbListSettingsStorage.loadUseMal() ?: true
+        showOnHero = MdbListSettingsStorage.loadShowOnHero() ?: false
+        ratingOrder = parseMdbListRatingOrder(MdbListSettingsStorage.loadRatingOrder())
         publish()
     }
 
@@ -126,6 +167,8 @@ object MdbListSettingsRepository {
             useLetterboxd = useLetterboxd,
             useAudience = useAudience,
             useMal = useMal,
+            showOnHero = showOnHero,
+            ratingOrder = ratingOrder,
         )
     }
 }

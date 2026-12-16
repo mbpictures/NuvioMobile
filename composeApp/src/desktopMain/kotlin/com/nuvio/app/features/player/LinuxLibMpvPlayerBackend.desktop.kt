@@ -92,6 +92,8 @@ internal object LinuxLibMpvPlayerBackend : DesktopPlaybackBackend {
                     override fun setPlaybackSpeed(speed: Float) = sess.setSpeed(speed)
                     override fun getAudioTracks(): List<AudioTrack> = sess.audioTracks()
                     override fun getSubtitleTracks(): List<SubtitleTrack> = sess.subtitleTracks()
+                    override fun applyAudioLanguagePreferences(languages: List<String>) =
+                        sess.applyAudioLanguagePreferences(languages)
                     override fun selectAudioTrack(index: Int) = sess.selectAudioTrack(index)
                     override fun selectSubtitleTrack(index: Int) = sess.selectSubtitleTrack(index)
                     override fun setSubtitleUri(url: String) = sess.addExternalSubtitle(url)
@@ -100,6 +102,8 @@ internal object LinuxLibMpvPlayerBackend : DesktopPlaybackBackend {
                         sess.clearExternalSubtitleAndSelect(trackIndex)
                     override fun applySubtitleStyle(style: SubtitleStyleState) = sess.applySubtitleStyle(style)
                     override fun setSubtitleDelayMs(delayMs: Int) = sess.setSubtitleDelayMs(delayMs)
+                    override suspend fun getMediaInfo(): PlayerMediaInfo = sess.mediaInfo()
+                    override suspend fun getChapters(): List<PlayerChapter> = sess.chapters()
                 }
             }
         }

@@ -186,11 +186,3 @@ internal fun declaredTotalBytes(bitsPerSecond: Long?, totalDuration: Double): Lo
     if (bitsPerSecond == null || bitsPerSecond <= 0L || totalDuration <= 0.0) return null
     return (bitsPerSecond.toDouble() / 8.0 * totalDuration).toLong().takeIf { it > 0L }
 }
-
-/** Replaces the extension of [baseFileName] with the container the HLS download produced. */
-internal fun hlsOutputFileName(baseFileName: String, isFmp4: Boolean): String {
-    val extension = if (isFmp4) "mp4" else "ts"
-    val dotIndex = baseFileName.lastIndexOf('.')
-    val stem = if (dotIndex > 0) baseFileName.substring(0, dotIndex) else baseFileName
-    return "$stem.$extension"
-}

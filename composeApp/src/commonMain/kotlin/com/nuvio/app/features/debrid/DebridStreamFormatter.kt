@@ -10,24 +10,30 @@ import com.nuvio.app.features.streams.StreamItem
 class DebridStreamFormatter(
     private val engine: DebridStreamTemplateEngine = DebridStreamTemplateEngine(),
 ) {
+    private val whitespaceRegex = Regex("\\s+")
+
     fun format(
         stream: StreamItem,
         settings: DebridSettings,
+    ): StreamItem = format(stream, settings, facts = null)
+
+    /** [facts] are the ones computed while filtering; without them they are computed here. */
+    internal fun format(
+        stream: StreamItem,
+        settings: DebridSettings,
+        facts: DebridStreamFacts?,
     ): StreamItem {
         if (!stream.isManagedDebridStream) return stream
         val matchedBadges = stream.badges
-        val values = buildValues(stream, settings, matchedBadges)
-        val formattedName = engine.render(settings.streamNameTemplate, values)
-            .lineSequence()
-            .joinToString(" ") { it.trim() }
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        val formattedDescription = engine.render(settings.streamDescriptionTemplate, values)
-            .lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .joinToString("\n")
-            .trim()
+        val values = buildValues(
+            stream = stream,
+            matchedBadges = matchedBadges,
+            facts = facts ?: DebridStreamMetadata.facts(
+                stream = stream,
+                preferences = DebridStreamMetadata.effectivePreferences(settings),
+            ),
+        )
+        val (formattedName, formattedDescription) = render(settings, values)
 
         return stream.copy(
             name = formattedName.ifBlank { stream.name ?: DebridProviders.displayName(serviceId(stream)) },
@@ -36,18 +42,34 @@ class DebridStreamFormatter(
         )
     }
 
+    /**
+     * The name and description that [settings]' templates draw from [values], keyed like the fields
+     * of [buildValues]; either is blank when its template renders nothing. Sources with their own
+     * fields, such as built-in Usenet results, show them with the same templates.
+     */
+    fun render(settings: DebridSettings, values: Map<String, Any?>): Pair<String, String> {
+        val name = engine.render(settings.streamNameTemplate, values)
+            .lineSequence()
+            .joinToString(" ") { it.trim() }
+            .replace(whitespaceRegex, " ")
+            .trim()
+        val description = engine.render(settings.streamDescriptionTemplate, values)
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+            .trim()
+        return name to description
+    }
+
     private fun buildValues(
         stream: StreamItem,
-        settings: DebridSettings,
         matchedBadges: List<StreamBadge>,
+        facts: DebridStreamFacts,
     ): Map<String, Any?> {
         val resolve = stream.clientResolve
         val raw = resolve?.stream?.raw
         val parsed = raw?.parsed
-        val facts = DebridStreamMetadata.facts(
-            stream = stream,
-            preferences = DebridStreamMetadata.effectivePreferences(settings),
-        )
         val seasons = parsed?.seasons.orEmpty()
         val episodes = parsed?.episodes.orEmpty()
         val season = resolve?.season ?: seasons.singleOrFirstOrNull()
@@ -150,7 +172,7 @@ class DebridStreamFormatter(
     private fun languageValues(parsed: StreamClientResolveParsed?, facts: DebridStreamFacts): List<String> =
         parsed?.languages.orEmpty().ifEmpty { facts.languages.map { it.code } }
 
-    private fun languageEmoji(language: String): String =
+    internal fun languageEmoji(language: String): String =
         when (language.lowercase()) {
             "en", "eng", "english" -> "GB"
             "hi", "hin", "hindi" -> "IN"

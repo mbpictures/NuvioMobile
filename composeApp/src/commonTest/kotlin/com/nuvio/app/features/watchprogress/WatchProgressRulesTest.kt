@@ -50,6 +50,26 @@ class WatchProgressRulesTest {
     }
 
     @Test
+    fun `short error clips never store progress or count as completed`() {
+        for (durationMs in listOf(8_000L, 30_000L, 120_999L)) {
+            for (positionMs in listOf(1_000L, durationMs * 9 / 10, durationMs)) {
+                assertFalse(shouldStoreWatchProgress(positionMs, durationMs))
+                assertFalse(isWatchProgressComplete(positionMs, durationMs, isEnded = false))
+                assertFalse(isWatchProgressComplete(positionMs, durationMs, isEnded = true))
+            }
+            assertFalse(entry(videoId = "error", lastPositionMs = durationMs, durationMs = durationMs).normalizedCompletion().isCompleted)
+        }
+    }
+
+    @Test
+    fun `content at the minimum duration still stores and completes normally`() {
+        assertTrue(shouldStoreWatchProgress(positionMs = 1_000L, durationMs = 121_000L))
+        assertFalse(isWatchProgressComplete(positionMs = 108_899L, durationMs = 121_000L, isEnded = false))
+        assertTrue(isWatchProgressComplete(positionMs = 108_900L, durationMs = 121_000L, isEnded = false))
+        assertTrue(isWatchProgressComplete(positionMs = 121_000L, durationMs = 121_000L, isEnded = true))
+    }
+
+    @Test
     fun `completion detects watched threshold remaining time and ended state`() {
         assertTrue(isWatchProgressComplete(positionMs = 920_000L, durationMs = 1_000_000L, isEnded = false))
         assertTrue(isWatchProgressComplete(positionMs = 900_000L, durationMs = 1_000_000L, isEnded = false))
@@ -173,6 +193,32 @@ class WatchProgressRulesTest {
         val result = listOf(inProgress, completed).continueWatchingEntries()
 
         assertTrue(result.isEmpty())
+    }
+
+    @Test
+    fun `continue watching keeps resume when earlier episode is completed more recently (preferFurthestEpisode default)`() {
+        // S2E4 is in-progress (time 10L); S2E2 is completed at time 20L (newer but earlier position).
+        // With preferFurthestEpisode=true (the default) the completion is BEHIND the resume,
+        // so the resume is NOT stale and S2E4 remains in Continue Watching.
+        val inProgress = entry(
+            videoId = "show:2:4",
+            parentMetaId = "show",
+            seasonNumber = 2,
+            episodeNumber = 4,
+            lastUpdatedEpochMs = 10L,
+        )
+        val completedBehind = entry(
+            videoId = "show:2:2",
+            parentMetaId = "show",
+            seasonNumber = 2,
+            episodeNumber = 2,
+            lastUpdatedEpochMs = 20L,
+            isCompleted = true,
+        )
+
+        val result = listOf(inProgress, completedBehind).continueWatchingEntries()
+
+        assertEquals(listOf("show:2:4"), result.map { it.videoId })
     }
 
     @Test
@@ -471,6 +517,41 @@ class WatchProgressRulesTest {
         assertNull(parseReleaseDateToEpochMs(null))
         assertNull(parseReleaseDateToEpochMs("   "))
         assertNull(parseReleaseDateToEpochMs("invalid-date"))
+    }
+
+    @Test
+    fun `a playback that stopped before the credits is not a finished watch`() {
+        val beforeCredits = entry(
+            videoId = "show:1:2",
+            seasonNumber = 1,
+            episodeNumber = 2,
+            lastPositionMs = 940_000L,
+            durationMs = 1_000_000L,
+        ).copy(completionFraction = 0.95f)
+
+        assertFalse(beforeCredits.isEffectivelyCompleted)
+
+        val insideCredentials = beforeCredits.copy(lastPositionMs = 960_000L)
+
+        assertTrue(insideCredentials.isEffectivelyCompleted)
+    }
+
+    @Test
+    fun `a movie a provider paused inside the credits is still a position to resume`() {
+        val row = entry(
+            videoId = "tt0133093",
+            parentMetaType = "movie",
+            lastPositionMs = 100_000_000L,
+            durationMs = 104_000_000L,
+        ).copy(
+            progressPercent = 96f,
+            source = WatchProgressSourceSimklPlayback,
+        )
+
+        // The credits marker is what ends a playback, and a row a provider publishes does not carry it,
+        // so the row stays a resume point instead of leaving Continue Watching as a finished watch.
+        assertFalse(row.isEffectivelyCompleted)
+        assertEquals(0.96f, row.progressFraction, 0.0005f)
     }
 
     private fun entry(

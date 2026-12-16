@@ -1,5 +1,9 @@
 package com.nuvio.app.features.downloads
 
+import com.nuvio.app.features.p2p.P2pSettingsRepository
+import com.nuvio.app.features.p2p.buildP2pMagnetUri
+import com.nuvio.app.features.player.SubtitleRequestExtras
+import com.nuvio.app.features.player.addonSubtitleRequests
 import com.nuvio.app.features.streams.StreamItem
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +21,9 @@ object DownloadsRepository {
     private val _uiState = MutableStateFlow(DownloadsUiState())
     val uiState: StateFlow<DownloadsUiState> = _uiState.asStateFlow()
 
+    private val _hasUnseenCompleted = MutableStateFlow(false)
+    val hasUnseenCompleted: StateFlow<Boolean> = _hasUnseenCompleted.asStateFlow()
+
     private val activeHandles = mutableMapOf<String, DownloadsTaskHandle>()
     private var hasLoaded = false
     private var nextDownloadOrdinal = 0L
@@ -30,10 +37,15 @@ object DownloadsRepository {
         loadFromDisk()
     }
 
+    fun markCompletedSeen() {
+        _hasUnseenCompleted.value = false
+    }
+
     fun clearLocalState() {
         activeHandles.values.forEach(DownloadsTaskHandle::cancel)
         activeHandles.clear()
         hasLoaded = false
+        _hasUnseenCompleted.value = false
         _uiState.value = DownloadsUiState()
         notifyLiveStatusPlatform()
     }
@@ -117,16 +129,38 @@ object DownloadsRepository {
     ): DownloadEnqueueResult {
         ensureLoaded()
 
-        val sourceUrl = stream.playableDirectUrl
+        val directUrl = stream.playableDirectUrl
             ?.trim()
             ?.takeIf { it.isNotBlank() }
+        val torrentSource = if (directUrl == null) {
+            val infoHash = stream.p2pInfoHash ?: return DownloadEnqueueResult.MissingUrl
+            if (!P2pSettingsRepository.isVisible) {
+                return DownloadEnqueueResult.UnsupportedFormat
+            }
+            P2pSettingsRepository.ensureLoaded()
+            if (!P2pSettingsRepository.uiState.value.p2pEnabled) {
+                return DownloadEnqueueResult.P2pDisabled
+            }
+            DownloadTorrentSource(
+                infoHash = infoHash,
+                fileIdx = stream.p2pFileIdx,
+                filename = stream.behaviorHints.filename,
+                trackers = stream.p2pTrackers,
+            )
+        } else {
+            null
+        }
+        val sourceUrl = directUrl
+            ?: torrentSource?.let { buildP2pMagnetUri(it.infoHash, it.trackers) }
             ?: return DownloadEnqueueResult.MissingUrl
 
-        if (!sourceUrl.isSupportedDownloadUrl()) {
+        // A ClearKey file would be stored encrypted, with no keys to play it back.
+        if ((torrentSource == null && !sourceUrl.isSupportedDownloadUrl()) || stream.behaviorHints.clearKeys != null) {
             return DownloadEnqueueResult.UnsupportedFormat
         }
 
-        val isHlsStream = stream.streamType.isHlsStreamTypeHint() || sourceUrl.isHlsPlaylistUrl()
+        val isHlsStream = torrentSource == null &&
+            (stream.streamType.isHlsStreamTypeHint() || sourceUrl.isHlsPlaylistUrl())
 
         val now = DownloadsClock.nowEpochMs()
         val logicalKey = buildLogicalKey(
@@ -155,7 +189,8 @@ object DownloadsRepository {
             fallbackTitle = stream.streamLabel,
             sourceUrl = sourceUrl,
             isHlsStream = isHlsStream,
-            nowEpochMs = now,
+            sourceFileName = stream.behaviorHints.filename,
+            downloadId = downloadId,
         )
 
         val item = DownloadItem(
@@ -177,9 +212,16 @@ object DownloadsRepository {
             providerName = stream.addonName,
             providerAddonId = stream.addonId,
             sourceUrl = sourceUrl,
-            isHlsStream = isHlsStream,
             sourceHeaders = sanitizeRequestHeaders(stream.behaviorHints.proxyHeaders?.request),
             sourceResponseHeaders = sanitizeResponseHeaders(stream.behaviorHints.proxyHeaders?.response),
+            torrentSource = torrentSource,
+            isHlsStream = isHlsStream,
+            subtitleRequests = addonSubtitleRequests(
+                type = contentType,
+                videoId = videoId,
+                extras = SubtitleRequestExtras.from(stream.behaviorHints, sourceUrl),
+            ),
+            sourceSubtitles = stream.externalSubtitles,
             localFileUri = null,
             fileName = fileName,
             status = DownloadStatus.Downloading,
@@ -225,6 +267,14 @@ object DownloadsRepository {
             .forEach(::pauseDownload)
     }
 
+    fun resumePausedDownloads() {
+        ensureLoaded()
+        _uiState.value.items
+            .filter { it.status == DownloadStatus.Paused }
+            .map { it.id }
+            .forEach(::resumeDownload)
+    }
+
     fun resumeDownload(downloadId: String) {
         ensureLoaded()
         val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
@@ -246,6 +296,16 @@ object DownloadsRepository {
         resumeDownload(downloadId)
     }
 
+    internal fun reattachBackgroundDownload(downloadId: String) {
+        if (!hasLoaded) return
+        val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
+        activeHandles.remove(downloadId)?.cancel()
+        val restored = DownloadsPlatformDownloader.restoreItem(item)
+        replaceItem(restored)
+        persist()
+        if (restored.status == DownloadStatus.Downloading) startDownload(restored)
+    }
+
     fun cancelDownload(downloadId: String) {
         ensureLoaded()
         val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
@@ -259,6 +319,7 @@ object DownloadsRepository {
     }
 
     private fun loadFromDisk() {
+        _hasUnseenCompleted.value = false
         hasLoaded = true
         val payload = DownloadsStorage.loadPayload().orEmpty().trim()
         if (payload.isEmpty()) {
@@ -270,14 +331,7 @@ object DownloadsRepository {
         var shouldPersistNormalized = false
         val normalized = DownloadsCodec.decodeItems(payload)
             .map { item ->
-                val statusNormalized = if (item.status == DownloadStatus.Downloading) {
-                    item.copy(
-                        status = DownloadStatus.Paused,
-                        errorMessage = null,
-                    )
-                } else {
-                    item
-                }
+                val statusNormalized = DownloadsPlatformDownloader.restoreItem(item)
 
                 val localUriNormalized = normalizeCompletedLocalFileUri(statusNormalized)
                 if (localUriNormalized != item) {
@@ -291,17 +345,12 @@ object DownloadsRepository {
         if (shouldPersistNormalized) {
             persist()
         }
+        normalized.filter { it.status == DownloadStatus.Downloading && it.id !in activeHandles }
+            .forEach(::startDownload)
     }
 
     private fun startDownload(item: DownloadItem) {
-        val request = DownloadPlatformRequest(
-            downloadId = item.id,
-            displayTitle = item.title,
-            sourceUrl = item.sourceUrl,
-            sourceHeaders = item.sourceHeaders,
-            destinationFileName = item.fileName,
-            isHlsStream = item.isHlsStream || item.sourceUrl.isHlsPlaylistUrl(),
-        )
+        val request = DownloadPlatformRequest(item)
 
         val handle = DownloadsPlatformDownloader.start(
             request = request,
@@ -322,10 +371,10 @@ object DownloadsRepository {
             onSuccess = { localFileUri, totalBytes ->
                 activeHandles.remove(item.id)
                 mutateItem(item.id) { current ->
+                    if (current.status != DownloadStatus.Downloading) return@mutateItem current
                     current.copy(
                         status = DownloadStatus.Completed,
                         localFileUri = localFileUri,
-                        fileName = alignFileNameExtension(current.fileName, localFileUri),
                         downloadedBytes = if (totalBytes != null && totalBytes > 0L) {
                             totalBytes
                         } else {
@@ -349,6 +398,13 @@ object DownloadsRepository {
                             updatedAtEpochMs = DownloadsClock.nowEpochMs(),
                         )
                     }
+                }
+            },
+            onPaused = {
+                activeHandles.remove(item.id)
+                mutateItem(item.id) { current ->
+                    if (current.status != DownloadStatus.Downloading) return@mutateItem current
+                    current.copy(status = DownloadStatus.Paused, errorMessage = null)
                 }
             },
         )
@@ -381,6 +437,10 @@ object DownloadsRepository {
     }
 
     private fun publish(items: List<DownloadItem>) {
+        val previousStatuses = _uiState.value.items.associate { it.id to it.status }
+        if (items.any { it.status == DownloadStatus.Completed && previousStatuses[it.id].let { status -> status != null && status != DownloadStatus.Completed } }) {
+            _hasUnseenCompleted.value = true
+        }
         _uiState.value = DownloadsUiState(
             items = items,
         )
@@ -504,7 +564,8 @@ private fun buildFileName(
     fallbackTitle: String,
     sourceUrl: String,
     isHlsStream: Boolean,
-    nowEpochMs: Long,
+    sourceFileName: String?,
+    downloadId: String,
 ): String {
     val baseTitle = if (seasonNumber != null && episodeNumber != null) {
         buildString {
@@ -522,13 +583,17 @@ private fun buildFileName(
         title.ifBlank { fallbackTitle }
     }
 
-    // HLS has no single source file; the merged output is MPEG-TS by default and the platform
-    // downloader upgrades the extension to .mp4 when the segments turn out to be fragmented MP4.
-    val extension = if (isHlsStream) "ts" else sourceUrl.fileExtensionFromUrl()
+    val extension = if (isHlsStream) {
+        "ts"
+    } else {
+        sourceUrl.fileExtensionFromUrl()
+            ?: sourceFileName?.fileExtensionFromUrl()
+            ?: "mp4"
+    }
     return buildString {
         append(baseTitle.sanitizeFileName().ifBlank { "download" }.take(92))
         append('_')
-        append(nowEpochMs.toString(36))
+        append(downloadId)
         append('.')
         append(extension)
     }
@@ -537,23 +602,18 @@ private fun buildFileName(
 private fun String.sanitizeFileName(): String =
     trim().replace(Regex("[^A-Za-z0-9._ -]"), "_")
 
-private fun String.fileExtensionFromUrl(): String {
+private fun String.fileExtensionFromUrl(): String? {
     val withoutQuery = substringBefore('?').substringBefore('#')
     val suffix = withoutQuery.substringAfterLast('.', missingDelimiterValue = "")
         .lowercase()
         .trim()
 
-    return if (suffix.length in 2..5 && suffix.all { it.isLetterOrDigit() }) {
-        suffix
-    } else {
-        "mp4"
-    }
+    return suffix.takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
 }
 
 private fun String.isSupportedDownloadUrl(): Boolean {
     val normalized = trim().lowercase()
     if (normalized.startsWith("magnet:")) return false
-    // HLS (.m3u8) is supported via the segment-merging downloader; DASH/torrents are not.
     if (normalized.endsWith(".mpd") || normalized.contains(".mpd?")) return false
     if (normalized.endsWith(".torrent") || normalized.contains(".torrent?")) return false
     return normalized.startsWith("http://") || normalized.startsWith("https://")
@@ -562,24 +622,4 @@ private fun String.isSupportedDownloadUrl(): Boolean {
 private fun String?.isHlsStreamTypeHint(): Boolean {
     val normalized = this?.trim()?.lowercase().orEmpty()
     return normalized == "hls" || normalized == "m3u8"
-}
-
-/**
- * Keeps the stored file name's extension in sync with the file the downloader actually produced.
- * HLS downloads start out named `.ts` but may finish as `.mp4` (fragmented MP4); the player relies
- * on the extension to pick the right demuxer, so the persisted name must match the real file.
- */
-private fun alignFileNameExtension(currentFileName: String, localFileUri: String): String {
-    val resolvedExtension = localFileUri
-        .substringBefore('?')
-        .substringBefore('#')
-        .substringAfterLast('/')
-        .substringAfterLast('.', missingDelimiterValue = "")
-        .lowercase()
-        .takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
-        ?: return currentFileName
-
-    if (currentFileName.endsWith(".$resolvedExtension", ignoreCase = true)) return currentFileName
-    val stem = currentFileName.substringBeforeLast('.', missingDelimiterValue = currentFileName)
-    return "$stem.$resolvedExtension"
 }

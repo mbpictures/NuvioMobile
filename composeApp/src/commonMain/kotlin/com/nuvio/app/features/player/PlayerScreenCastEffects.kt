@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import com.nuvio.app.features.player.cast.CastConnectionState
 import com.nuvio.app.features.player.cast.CastMediaRequest
+import kotlin.time.TimeSource
 
 @Composable
 internal fun PlayerScreenRuntime.BindCastEffects() {
@@ -45,6 +46,7 @@ internal fun PlayerScreenRuntime.BindCastEffects() {
                         positionMs = snap.positionMs,
                         durationMs = if (snap.durationMs > 0L) snap.durationMs else playbackSnapshot.durationMs,
                     )
+                    playbackSnapshotMark = TimeSource.Monotonic.markNow()
                 } else if (previouslyCasting) {
                     val resumeMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
                     playerController?.seekTo(resumeMs)
@@ -54,4 +56,25 @@ internal fun PlayerScreenRuntime.BindCastEffects() {
                 previouslyCasting = casting
             }
     }
+}
+
+internal fun PlayerScreenRuntime.toggleCastPlayback(): Boolean {
+    val cast = castController?.takeIf { it.isCasting } ?: return false
+    if (cast.playbackSnapshot.isPlaying) cast.pause() else cast.play()
+    controlsVisible = true
+    return true
+}
+
+internal fun PlayerScreenRuntime.seekCastTo(positionMs: Long): Boolean {
+    val cast = castController?.takeIf { it.isCasting } ?: return false
+    cast.seekTo(positionMs.coerceAtLeast(0L))
+    return true
+}
+
+internal fun PlayerScreenRuntime.seekCastBy(offsetMs: Long): Boolean {
+    val cast = castController?.takeIf { it.isCasting } ?: return false
+    seekCastTo(cast.playbackSnapshot.positionMs + offsetMs)
+    controlsVisible = true
+    showSeekByFeedback(offsetMs)
+    return true
 }

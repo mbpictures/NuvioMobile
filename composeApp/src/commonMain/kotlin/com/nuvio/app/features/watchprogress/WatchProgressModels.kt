@@ -1,5 +1,7 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.core.i18n.localizedSeasonEpisodeCode
+import com.nuvio.app.core.i18n.localizedEpisodeTitle
 import com.nuvio.app.features.cloud.CloudLibraryContentType
 import com.nuvio.app.features.cloud.cloudLibraryProviderPosterUrl
 import com.nuvio.app.features.details.MetaVideo
@@ -30,6 +32,13 @@ enum class ContinueWatchingSortMode {
 }
 
 @Serializable
+enum class ContinueWatchingClickAction {
+    STREAM,
+    DETAILS,
+    DETAILS_FOR_UPCOMING,
+}
+
+@Serializable
 data class WatchProgressEntry(
     val contentType: String,
     val parentMetaId: String,
@@ -54,12 +63,20 @@ data class WatchProgressEntry(
     val lastSourceUrl: String? = null,
     val isCompleted: Boolean = false,
     val progressPercent: Float? = null,
+    /**
+     * Where this playback counts as finished, as a fraction of the content, when the app knew it: the
+     * credits marker of the release being played, read one point early. Null means nothing was known
+     * about the credits and the usual percentage decides. It keeps a playback that stopped before the
+     * credits from being read as a finished one, the same way the tracker reads it.
+     */
+    val completionFraction: Float? = null,
     val source: String = WatchProgressSourceLocal,
     override val trackingProviderId: String? = null,
     override val trackingProviderItemId: String? = null,
     override val trackingSourceUrl: String? = null,
     /** Stable server/storage identity. [videoId] remains the playback identity. */
     val progressKey: String? = null,
+    val excludedNextUpSeasons: Set<Int> = emptySet(),
 ) : TrackingAttributedItem {
     override val trackingContentId: String
         get() = parentMetaId
@@ -68,9 +85,34 @@ data class WatchProgressEntry(
         get() = progressPercent?.coerceIn(0f, 100f)
 
     val isEffectivelyCompleted: Boolean
-        get() = isCompleted ||
-            (normalizedProgressPercent?.let { it >= WatchProgressCompletionPercentThreshold } == true) ||
-            (durationMs > 0L && isWatchProgressComplete(lastPositionMs, durationMs, false))
+        get() = isCompleted || (!isProviderPlaybackPosition && isCompletedByPosition)
+
+    /**
+     * Whether the position itself says the playback is over: the credits marker when the app knew one,
+     * and the percentage it has always read as a finished watch otherwise.
+     */
+    private val isCompletedByPosition: Boolean
+        get() {
+            if (normalizedProgressPercent?.let { it >= WatchProgressCompletionPercentThreshold } == true) {
+                return true
+            }
+            if (durationMs <= 0L) return false
+            return isWatchProgressComplete(
+                positionMs = lastPositionMs,
+                durationMs = durationMs,
+                isEnded = false,
+                completionFraction = completionFraction?.toDouble(),
+            )
+        }
+
+    /**
+     * A playback row a provider keeps is a position it can resume, and where such a playback ends is the
+     * credits marker, which a row the provider publishes does not carry. Reading its percentage as a
+     * finished watch would drop the position out of Continue Watching, so the row never completes on a
+     * percentage alone. A watch the provider really recorded arrives as history, and that supersedes it.
+     */
+    private val isProviderPlaybackPosition: Boolean
+        get() = source == WatchProgressSourceSimklPlayback
 
     val progressFraction: Float
         get() {
@@ -171,6 +213,7 @@ data class WatchProgressUiState(
         get() = entries.continueWatchingEntries(limit = ContinueWatchingLimit)
 }
 
+@Serializable
 data class WatchProgressPlaybackSession(
     val profileId: Int,
     val contentType: String,
@@ -218,13 +261,15 @@ data class ContinueWatchingItem(
     val progressFraction: Float,
     val isReleaseAlert: Boolean = false,
     val isNewSeasonRelease: Boolean = false,
+    val isPremiere: Boolean = false,
+    val rawPosterUrl: String? = null,
+    val rawBackgroundUrl: String? = null,
+    val shufflePlayback: Boolean = false,
+    val isWatched: Boolean = false,
 )
 
-internal fun continueWatchingItemKey(item: ContinueWatchingItem): String {
-    val season = item.seasonNumber ?: -1
-    val episode = item.episodeNumber ?: -1
-    return "${item.parentMetaId}:$season:$episode"
-}
+internal fun continueWatchingItemKey(item: ContinueWatchingItem): String =
+    item.parentMetaId.ifBlank { item.videoId }
 
 data class ContinueWatchingPreferencesUiState(
     val isVisible: Boolean = true,
@@ -232,23 +277,19 @@ data class ContinueWatchingPreferencesUiState(
     val upNextFromFurthestEpisode: Boolean = true,
     val useEpisodeThumbnails: Boolean = true,
     val showUnairedNextUp: Boolean = true,
+    val showPremieresInCw: Boolean = true,
     val blurNextUp: Boolean = false,
     val dismissedNextUpKeys: Set<String> = emptySet(),
     val showResumePromptOnLaunch: Boolean = true,
     val sortMode: ContinueWatchingSortMode = ContinueWatchingSortMode.DEFAULT,
+    val clickAction: ContinueWatchingClickAction = ContinueWatchingClickAction.STREAM,
 )
 
 internal fun nextUpDismissKey(
     contentId: String,
     seasonNumber: Int?,
     episodeNumber: Int?,
-): String = buildString {
-    append(contentId.trim())
-    append("|")
-    append(seasonNumber ?: -1)
-    append("|")
-    append(episodeNumber ?: -1)
-}
+): String = contentId.trim()
 
 internal fun WatchProgressEntry.toContinueWatchingItem(): ContinueWatchingItem {
     val normalizedEntry = normalizedCompletion()
@@ -362,13 +403,9 @@ internal fun buildContinueWatchingEpisodeSubtitle(
     episodeNumber: Int?,
     episodeTitle: String?,
 ): String {
-    val episodeCode = when {
-        seasonNumber != null && episodeNumber != null -> "S${seasonNumber}E${episodeNumber}"
-        episodeNumber != null -> "E${episodeNumber}"
-        else -> null
-    }
-    val title = episodeTitle.orEmpty()
-    return listOfNotNull(episodeCode, title.takeIf { it.isNotBlank() }).joinToString(" • ")
+    val episodeCode = localizedSeasonEpisodeCode(seasonNumber, episodeNumber)
+    val title = localizedEpisodeTitle(episodeTitle, episodeNumber)
+    return listOfNotNull(episodeCode, title).joinToString(" • ")
 }
 
 fun buildPlaybackVideoId(
