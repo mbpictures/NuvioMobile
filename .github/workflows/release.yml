@@ -724,6 +724,9 @@ jobs:
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             archive
 
+      - name: Align embedded framework minimum OS versions
+        run: python3 scripts/align-ios-framework-min-os.py "$ARCHIVE_PATH/Products/Applications/Nuvio.app"
+
       - name: Write ExportOptions.plist
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
